@@ -1,5 +1,5 @@
 import { Star } from 'lucide-react'
-import { isFirebaseConfigured } from '../services/firestore/repository'
+import { isFirebaseConfigured } from '../services/database'
 import { useStoreContent } from '../context/StoreContentProvider'
 import { reviews as seedReviews } from '../data/products'
 import SectionHeader from './SectionHeader'

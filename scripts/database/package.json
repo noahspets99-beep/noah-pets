@@ -1,0 +1,10 @@
+{
+  "name": "noah-database-migration",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "csv-parse": "^7.0.3",
+    "pg": "^8.23.1"
+  }
+}

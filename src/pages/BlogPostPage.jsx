@@ -1,3 +1,5 @@
+import { useState,useEffect } from 'react'
+import { getPublic,isFirebaseConfigured } from '../services/database'
 import { Link, useParams } from 'react-router-dom'
 import { useCatalog } from '../context/CatalogProvider'
 import { useStoreContent } from '../context/StoreContentProvider'
@@ -11,7 +13,17 @@ export default function BlogPostPage() {
   const { slug } = useParams()
   const { getBlogPostBySlug, blogReady } = useStoreContent()
   const { getProductBySlug } = useCatalog()
-  const post = getBlogPostBySlug(slug)
+  const summary = getBlogPostBySlug(slug)
+  const [detail,setDetail]=useState(null)
+  useEffect(()=>{
+    if(!isFirebaseConfigured || !summary?.id)return
+    let active=true
+    getPublic('blogPosts',summary.id).then(result=>{
+      if(active)setDetail({id:summary.id,content:result.data?.content || ''})
+    }).catch(()=>{if(active)setDetail({id:summary.id,error:true})})
+    return ()=>{active=false}
+  },[summary?.id,summary?.updatedAt])
+  const post=summary && detail?.id===summary.id ? {...summary,...detail} : summary
 
   if (blogReady && !post) return <NotFoundPage />
   if (!post) {
@@ -67,6 +79,7 @@ export default function BlogPostPage() {
           className="mt-6 aspect-[16/9] w-full rounded-2xl object-cover shadow-card"
         />
       ) : null}
+      {post.error && <p role="alert">The article could not be loaded. Please refresh to try again.</p>}
       <div
         className="prose-pet mt-8 space-y-4 text-sm leading-relaxed text-ink-soft sm:text-base [&_strong]:text-ink"
         dangerouslySetInnerHTML={{ __html: post.content || '' }}

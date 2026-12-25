@@ -1,0 +1,6 @@
+migration/
+scripts/database/
+.env*
+**/.env*
+**/serviceAccount*.json
+**/*.sql

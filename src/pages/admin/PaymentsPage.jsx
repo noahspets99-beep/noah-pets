@@ -34,7 +34,7 @@ export default function PaymentsPage() {
     <div className="animate-fade-up space-y-6">
       <PageHeader
         title="Payments"
-        subtitle="Demo payment records seeded from orders. Razorpay connects via paymentService later."
+        subtitle="Razorpay payment records and their verification status."
       />
 
       <div className="rounded-2xl border border-brand-100 bg-brand-50/60 p-4 text-sm text-brand-900">

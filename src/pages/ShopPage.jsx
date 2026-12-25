@@ -1,3 +1,5 @@
+import {useProductPage} from '../context/useProductPage'
+import {isFirebaseConfigured} from '../services/database'
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useCatalog } from '../context/CatalogProvider'
@@ -8,7 +10,7 @@ import { productMatchesPet } from '../lib/petType'
 const PAGE_SIZE = 12
 
 export default function ShopPage() {
-  const { products, categories, loading, getProductsByCategorySlug } = useCatalog()
+  const { products, categories, loading:catalogLoading, getProductsByCategorySlug } = useCatalog()
   const [params, setParams] = useSearchParams()
   const pet = params.get('pet') || ''
   const categorySlug = params.get('category') || ''
@@ -44,8 +46,11 @@ export default function ShopPage() {
   }, [pet, categorySlug, sortBy])
 
   const narrowed = Boolean(pet || categorySlug)
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
-  const pageItems = narrowed
+  const remote=useProductPage({enabled:isFirebaseConfigured,pet,category:categorySlug,sort:sortBy,size:narrowed?PAGE_SIZE:24,page:narrowed?page:1,continuous:!narrowed})
+  const count=isFirebaseConfigured?remote.total:filtered.length
+  const loading=isFirebaseConfigured?remote.loading:catalogLoading
+  const totalPages = Math.max(1, Math.ceil(count / PAGE_SIZE))
+  const pageItems = isFirebaseConfigured ? remote.items : narrowed
     ? filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
     : filtered
   const title = pet ? pet : 'Shop'
@@ -77,7 +82,7 @@ export default function ShopPage() {
           <p className="mt-2 text-sm text-muted sm:text-base">
             {loading
               ? 'Loading products…'
-              : `${filtered.length} product${filtered.length === 1 ? '' : 's'} available`}
+              : `${count} product${count === 1 ? '' : 's'} available`}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -114,7 +119,7 @@ export default function ShopPage() {
         </div>
       </header>
 
-      {!loading && filtered.length === 0 ? (
+      {remote.error ? <p role="alert">Products could not be loaded. Please refresh to try again.</p> : !loading && count === 0 ? (
         <div className="rounded-2xl border border-dashed border-line bg-surface px-6 py-16 text-center">
           <p className="text-base font-semibold text-ink">No products available</p>
           <p className="mt-2 text-sm text-muted">
@@ -129,6 +134,7 @@ export default function ShopPage() {
         </div>
       )}
 
+      <div ref={remote.sentinel} aria-hidden="true" />
       {narrowed && totalPages > 1 && (
         <div className="mt-8 flex items-center justify-center gap-2">
           <button

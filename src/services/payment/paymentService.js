@@ -51,7 +51,15 @@ async function postJson(url, payload, { timeoutMs = 20000 } = {}) {
   if (payload.idToken) {
     headers.Authorization = `Bearer ${payload.idToken}`
   }
-  const { idToken, firebaseUid, ...body } = payload
+  const body={...payload}
+  delete body.idToken
+  delete body.firebaseUid
+  const input=JSON.stringify([url,payload.firebaseUid || '',body])
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(input))
+  const cacheKey='noah-checkout-'+Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('')
+  const prior=sessionStorage.getItem(cacheKey)
+  body.requestKey=prior || crypto.randomUUID()
+  sessionStorage.setItem(cacheKey,body.requestKey)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
@@ -63,11 +71,13 @@ async function postJson(url, payload, { timeoutMs = 20000 } = {}) {
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) {
+      if(res.status>=400 && res.status<500 && data.error!=='gateway_pending')sessionStorage.removeItem(cacheKey)
       const error = new Error(data?.message || 'Request failed')
       error.code = data?.error
       error.status = res.status
       throw error
     }
+    sessionStorage.removeItem(cacheKey)
     return data
   } finally {
     clearTimeout(timer)

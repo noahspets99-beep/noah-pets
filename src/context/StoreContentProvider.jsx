@@ -1,3 +1,4 @@
+import { useLocation } from 'react-router-dom'
 import {
   createContext,
   useCallback,
@@ -21,7 +22,7 @@ import {
 } from '../data/indiaCities'
 import {
   isFirebaseConfigured,
-} from '../services/firestore/repository'
+} from '../services/database'
 import { loadPublicStorefront } from '../services/cache/publicStorefront'
 
 const StoreContentContext = createContext(null)
@@ -65,6 +66,7 @@ function normalizeStorefrontReview(raw) {
 }
 
 export function StoreContentProvider({ children }) {
+  const metadataOnly=['/shop','/search'].includes(useLocation().pathname)
   const [blogPosts, setBlogPosts] = useState(() =>
     isFirebaseConfigured ? [] : seedPublishedPosts(),
   )
@@ -168,7 +170,7 @@ export function StoreContentProvider({ children }) {
     }
 
     const pull = ({ force = false } = {}) => {
-      loadPublicStorefront({ force })
+      loadPublicStorefront({ force,metadataOnly })
         .then((result) => {
           if (cancelled) return
           apply(result?.data)
@@ -202,7 +204,7 @@ export function StoreContentProvider({ children }) {
       window.removeEventListener('noah:catalog-invalidate', onInvalidate)
       window.removeEventListener('noah:storefront-updated', onUpdated)
     }
-  }, [])
+  }, [metadataOnly])
 
   const getBlogPostBySlug = useCallback(
     (slug) => blogPosts.find((p) => p.slug === slug) || null,

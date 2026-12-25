@@ -360,6 +360,13 @@ export default function CheckoutPage() {
       ...(idToken ? { idToken } : {}),
     })
 
+    if(verified.status==='pending' && verified.order){
+      const pending=adoptServerOrder(verified.order,{clearCartAfter:true,adjustInventory:false})
+      clearCheckoutDraft()
+      showToast('Payment authorized. Awaiting capture.','info')
+      navigate('/orders/'+pending.id)
+      return
+    }
     if (verified.status !== 'paid') {
       throw new Error('Payment not verified')
     }

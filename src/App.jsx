@@ -1,3 +1,4 @@
+import { useAuth } from './context/useAuth'
 import { Suspense, lazy } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { HelmetProvider } from 'react-helmet-async'
@@ -65,9 +66,12 @@ function AdminFallback() {
 }
 
 function AdminTree() {
+  const { authReady,isAdmin,user }=useAuth()
+  if(!authReady)return <AdminFallback />
+  if(!isAdmin)return <Navigate to="/admin-login" replace />
   return (
     <Suspense fallback={<AdminFallback />}>
-      <AdminStoreProvider>
+      <AdminStoreProvider key={user.uid}>
         <AdminLayout />
       </AdminStoreProvider>
     </Suspense>

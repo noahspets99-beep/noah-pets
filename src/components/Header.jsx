@@ -1,5 +1,7 @@
+import {useProductPage} from '../context/useProductPage'
+import {isFirebaseConfigured} from '../services/database'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams, useLocation } from 'react-router-dom'
 import {
   Heart,
   Menu,
@@ -58,8 +60,16 @@ export default function Header() {
     () => searchProducts(searchQuery),
     [searchQuery, searchProducts],
   )
-  const results = useMemo(() => searchMatches.slice(0, 6), [searchMatches])
-  const totalMatches = searchMatches.length
+  const remoteMode=isFirebaseConfigured && ['/shop','/search'].includes(useLocation().pathname)
+  const [term,setTerm]=useState('')
+  useEffect(()=>{
+    const timer=setTimeout(()=>setTerm(searchQuery.trim()),250)
+    return ()=>clearTimeout(timer)
+  },[searchQuery])
+  const remote=useProductPage({enabled:remoteMode && Boolean(term) && (searchFocused || mobileSearchOpen),term,sort:'match',size:6})
+  const localResults = useMemo(() => searchMatches.slice(0, 6), [searchMatches])
+  const results=remoteMode?remote.items:localResults
+  const totalMatches = remoteMode?remote.total:searchMatches.length
   const showDesktopResults = searchFocused && searchQuery.trim().length > 0
 
   const goSearch = (e) => {

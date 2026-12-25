@@ -11,12 +11,12 @@ import { useCatalog } from './CatalogProvider'
 import { useStoreContent } from './StoreContentProvider'
 import { useAuth } from './useAuth'
 import {
-  listCollection,
-  getDocument,
+  subscribeCollection,
+  getPublic as getDocument,
   fsQuery,
   isFirebaseConfigured,
   patchDocument,
-} from '../services/firestore/repository'
+} from '../services/database'
 import {
   buildOrderTimeline,
   normalizeOrderStatus,
@@ -55,7 +55,14 @@ export function ShopProvider({ children }) {
   const cartRef = useRef(cart)
   cartRef.current = cart
   const [wishlist, setWishlist] = useState(() => loadJson(WISHLIST_KEY, []))
-  const [orders, setOrders] = useState(() => loadJson(ORDERS_KEY, []))
+  const owner=user?.uid || 'guest'
+  const guestOrders=()=>loadJson(ORDERS_KEY,[]).filter(order=>!order.customerId)
+  const [orderOwner,setOrderOwner]=useState(owner)
+  const [orders,setOrders]=useState(()=>owner==='guest'?guestOrders():[])
+  if(owner!==orderOwner){
+    setOrderOwner(owner)
+    setOrders(owner==='guest'?guestOrders():[])
+  }
   const [appliedCoupon, setAppliedCoupon] = useState(() =>
     loadJson(COUPON_KEY, null),
   )
@@ -122,8 +129,9 @@ export function ShopProvider({ children }) {
   }, [wishlist])
 
   useEffect(() => {
-    localStorage.setItem(ORDERS_KEY, JSON.stringify(orders))
-  }, [orders])
+    if(owner==='guest')localStorage.setItem(ORDERS_KEY,JSON.stringify(orders.filter(order=>!order.customerId)))
+    else localStorage.setItem(ORDERS_KEY,JSON.stringify(loadJson(ORDERS_KEY,[]).filter(order=>!order.customerId)))
+  }, [orders,owner])
 
   useEffect(() => {
     if (appliedCoupon) {
@@ -136,16 +144,10 @@ export function ShopProvider({ children }) {
   // Merge authenticated customer's Firestore orders (status updates from admin)
   useEffect(() => {
     let cancelled = false
-    async function syncOrders() {
-      if (!isAuthenticated || !user?.uid || !isFirebaseConfigured) return
-      try {
-        const res = await listCollection('orders', [
-          fsQuery.where('customerId', '==', user.uid),
-        ])
-        if (cancelled || res.mode !== 'firestore' || !Array.isArray(res.data)) return
-        const remote = res.data.sort(
-          (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0),
-        )
+    if (!isAuthenticated || !user?.uid || !isFirebaseConfigured) return
+    const unsubscribe=subscribeCollection('orders',[fsQuery.where('customerId','==',user.uid)],{
+      onData:remote=>{
+        if(cancelled)return
         setOrders((local) => {
           const byId = new Map()
           for (const o of local) byId.set(o.id, o)
@@ -161,17 +163,10 @@ export function ShopProvider({ children }) {
             (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0),
           )
         })
-      } catch (err) {
-        console.warn('Order sync skipped', err?.message || err)
-      }
-    }
-    syncOrders()
-    const onFocus = () => syncOrders()
-    window.addEventListener('focus', onFocus)
-    return () => {
-      cancelled = true
-      window.removeEventListener('focus', onFocus)
-    }
+      },
+      onError:message=>console.warn('Order sync failed',message),
+    })
+    return ()=>{cancelled=true;unsubscribe()}
   }, [isAuthenticated, user?.uid])
 
   const showToast = useCallback((message, type = 'success') => {
@@ -332,9 +327,9 @@ export function ShopProvider({ children }) {
         return {
           id: item.id,
           lineTotal: item.price * item.quantity,
-          categoryId: product?.categoryId || '',
-          categorySlug: product?.categorySlug || '',
-          category: product?.category || '',
+          categoryId: product?.categoryId || item.categoryId || '',
+          categorySlug: product?.categorySlug || item.categorySlug || '',
+          category: product?.category || item.category || '',
         }
       }),
     [cart, catalogProducts],
@@ -435,7 +430,7 @@ export function ShopProvider({ children }) {
     const byId = new Map()
     const missing = new Set()
     snaps.forEach((snap, index) => {
-      if (snap?.mode !== 'firestore') return
+      if (snap?.mode !== 'supabase') return
       if (!snap.data) {
         missing.add(ids[index])
         return

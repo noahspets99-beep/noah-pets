@@ -8,7 +8,7 @@ import {
   signInWithPopup,
   signOut,
 } from 'firebase/auth'
-import { ADMIN_EMAIL, isAdminUser } from '../config/admin'
+import { ADMIN_EMAIL, isAdminUser, resolveAdminUser } from '../config/admin'
 import { auth, isFirebaseConfigured } from '../lib/firebase'
 import { STORE } from '../config/store'
 
@@ -90,7 +90,7 @@ function resetContinueUrl() {
 }
 
 async function enforceAdminSession(user) {
-  if (isAdminUser(user)) {
+  if (await resolveAdminUser(user)) {
     clearLegacySessions()
     return {
       ok: true,

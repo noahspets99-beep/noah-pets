@@ -1,3 +1,4 @@
+import process from 'node:process'
 import dotenv from 'dotenv'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -41,9 +42,6 @@ if (!keySecret || isPlaceholder(keySecret)) {
   )
 }
 
-if (!process.env.PAYMENTS_STORE) {
-  process.env.PAYMENTS_STORE = 'memory'
-}
 
 const { createApp } = await import('./createApp.js')
 
@@ -52,6 +50,6 @@ const app = createApp()
 
 app.listen(port, () => {
   console.log(`Noah payments API listening on http://localhost:${port}`)
-  console.log(`Store mode: ${process.env.PAYMENTS_STORE}`)
+  console.log('Database: Supabase PostgreSQL')
   console.log('Runtime: local Express (Vercel-compatible server/)')
 })

@@ -29,12 +29,13 @@ import {
   listCollection,
   subscribeCollection,
   upsertDocument,
+  adjustProductStock,
   patchDocument,
   removeDocument,
   getDocument,
   isFirebaseConfigured,
   fsQuery,
-} from '../services/firestore/repository'
+} from '../services/database'
 import { invalidateCatalogCache } from './CatalogProvider'
 import { stripUndefined } from '../services/catalogMapper'
 import { normalizeOrderStatus, ORDER_STATUSES } from '../lib/orderStatus'
@@ -161,21 +162,6 @@ function buildInitialSeoSettings() {
       description: c.highlights,
     })),
   }
-}
-
-function seedPaymentsFromOrders(orders) {
-  return orders
-    .filter((o) => o.payment === 'Paid' || o.paymentStatus === 'Paid')
-    .map((o) => ({
-      id: `pay-${o.id}`,
-      orderId: o.id,
-      amount: o.total,
-      provider: o.paymentProvider || 'razorpay',
-      status: 'Captured',
-      method: o.paymentMethod || o.paymentProvider || '—',
-      createdAt: o.createdAt,
-      customer: o.customer?.name || 'Customer',
-    }))
 }
 
 function toIsoDate(value) {
@@ -432,31 +418,6 @@ function applyOrderTimeline(order, status) {
   })
 }
 
-async function publishCatalogChanges(changes) {
-  const incoming = (Array.isArray(changes) ? changes : []).filter((change) => change?.id)
-  if (!incoming.length || !isFirebaseConfigured) return
-  try {
-    const current = await getDocument('storeSettings', 'default')
-    const prev = Array.isArray(current.data?.catalogChanges)
-      ? current.data.catalogChanges
-      : []
-    const at = new Date().toISOString()
-    const nextChanges = incoming.map((change) => ({
-      id: String(change.id),
-      action: change.action === 'delete' ? 'delete' : 'upsert',
-      at,
-    }))
-    const ids = new Set(nextChanges.map((change) => change.id))
-    await upsertDocument('storeSettings', 'default', {
-      catalogRevision: Date.now(),
-      catalogUpdatedAt: at,
-      catalogChanges: [...prev.filter((change) => !ids.has(String(change.id))), ...nextChanges].slice(-20),
-    })
-  } catch (err) {
-    console.warn('[catalog] change signal', err?.message || err)
-  }
-}
-
 const notifiedOrderIds = new Set()
 let sawInitialOrders = false
 
@@ -546,14 +507,23 @@ export function AdminStoreProvider({ children }) {
       ? []
       : seedBlogPosts.map(normalizeBlogPost),
   )
-  const [payments, setPayments] = useState([])
+  const [paymentRows,setPaymentRows]=useState([])
+  const payments=useMemo(()=>{
+    const byId=new Map(orders.map(order=>[String(order.id),order]))
+    return paymentRows.map(row=>({
+      id:row.razorpayPaymentId || row.id,orderId:row.internalOrderId,amount:row.amount,
+      provider:row.paymentProvider,status:row.paymentStatus==='Paid'?'Captured':row.paymentStatus,
+      method:row.paymentMethod,createdAt:row.createdAt,customer:byId.get(row.internalOrderId)?.customer?.name || 'Customer',
+    }))
+  },[paymentRows,orders])
   const [paymentSettings] = useState({
     activeProvider: 'Razorpay',
-    note: 'Payment verification runs server-side. Order payment status comes from Firebase.',
+    note: 'Payment verification runs server-side. Verified payment records come from Supabase.',
   })
 
   useEffect(() => {
     let cancelled = false
+    let unsubPayments = () => {}
     let unsubOrders = () => {}
     let unsubNotifications = () => {}
 
@@ -569,7 +539,7 @@ export function AdminStoreProvider({ children }) {
         setCoupons([])
         setCustomers([])
         setOrders([])
-        setPayments([])
+        setPaymentRows([])
         return
       }
 
@@ -608,7 +578,7 @@ export function AdminStoreProvider({ children }) {
 
         if (cancelled) return
 
-        if (prodRes.mode === 'firestore') {
+        if (prodRes.mode === 'supabase') {
           setProducts(
             (prodRes.data || []).map((p) => ({
               ...mapCatalogToAdmin(p),
@@ -617,21 +587,21 @@ export function AdminStoreProvider({ children }) {
           )
         }
 
-        if (catRes.mode === 'firestore') {
+        if (catRes.mode === 'supabase') {
           setCategories(catRes.data || [])
         }
 
-        if (couponRes.mode === 'firestore') {
+        if (couponRes.mode === 'supabase') {
           setCoupons(couponRes.data || [])
         }
 
-        if (customerRes.mode === 'firestore') {
+        if (customerRes.mode === 'supabase') {
           setCustomers(
             (customerRes.data || []).map(normalizeCustomer).filter(Boolean),
           )
         }
 
-        if (reviewRes.mode === 'firestore') {
+        if (reviewRes.mode === 'supabase') {
           setReviews(
             (reviewRes.data || [])
               .filter((r) => r.status !== 'Deleted')
@@ -639,7 +609,7 @@ export function AdminStoreProvider({ children }) {
           )
         }
 
-        if (brandRes.mode === 'firestore') {
+        if (brandRes.mode === 'supabase') {
           setBrands(
             (brandRes.data || []).sort(
               (a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0),
@@ -647,13 +617,13 @@ export function AdminStoreProvider({ children }) {
           )
         }
 
-        if (bannerRes.mode === 'firestore') {
+        if (bannerRes.mode === 'supabase') {
           setBanners(bannerRes.data || [])
         } else {
           setBanners([])
         }
 
-        if (blogRes.mode === 'firestore') {
+        if (blogRes.mode === 'supabase') {
           setBlogPosts(
             (blogRes.data || [])
               .map(normalizeBlogPost)
@@ -665,7 +635,7 @@ export function AdminStoreProvider({ children }) {
           )
         }
 
-        if (seoRes.mode === 'firestore' && seoRes.data) {
+        if (seoRes.mode === 'supabase' && seoRes.data) {
           const { id: _seoId, ...seoData } = seoRes.data
           setSeoSettings((prev) => ({
             ...prev,
@@ -679,7 +649,7 @@ export function AdminStoreProvider({ children }) {
           }))
         }
 
-        if (taxRes.mode === 'firestore' && taxRes.data) {
+        if (taxRes.mode === 'supabase' && taxRes.data) {
           const { id: _id, ...taxData } = taxRes.data
           setTaxSettings((prev) => ({
             ...prev,
@@ -691,7 +661,7 @@ export function AdminStoreProvider({ children }) {
           }))
         }
 
-        if (shippingRes.mode === 'firestore' && shippingRes.data) {
+        if (shippingRes.mode === 'supabase' && shippingRes.data) {
           const { id: _sid, ...shipData } = shippingRes.data
           setShippingSettings((prev) => ({
             ...prev,
@@ -709,7 +679,7 @@ export function AdminStoreProvider({ children }) {
           }))
         }
 
-        if (homepageRes.mode === 'firestore') {
+        if (homepageRes.mode === 'supabase') {
           const remote = homepageRes.data || []
           const merged = mergeHomepageSections(remote)
           setHomepageSections(merged)
@@ -736,17 +706,17 @@ export function AdminStoreProvider({ children }) {
           }
         }
 
-        if (settingsRes.mode === 'firestore' && settingsRes.data) {
+        if (settingsRes.mode === 'supabase' && settingsRes.data) {
           const { id: _setId, ...settingsData } = settingsRes.data
           const taxData =
-            taxRes.mode === 'firestore' && taxRes.data
+            taxRes.mode === 'supabase' && taxRes.data
               ? (() => {
                   const { id: _t, ...rest } = taxRes.data
                   return rest
                 })()
               : null
           const shipData =
-            shippingRes.mode === 'firestore' && shippingRes.data
+            shippingRes.mode === 'supabase' && shippingRes.data
               ? (() => {
                   const { id: _s, ...rest } = shippingRes.data
                   return rest
@@ -769,17 +739,17 @@ export function AdminStoreProvider({ children }) {
             return next
           })
         } else if (
-          (taxRes.mode === 'firestore' && taxRes.data) ||
-          (shippingRes.mode === 'firestore' && shippingRes.data)
+          (taxRes.mode === 'supabase' && taxRes.data) ||
+          (shippingRes.mode === 'supabase' && shippingRes.data)
         ) {
           // Mirror canonical tax/shipping into Settings even if storeSettings is empty
           setSettings((prev) => {
             const next = { ...prev }
-            if (taxRes.mode === 'firestore' && taxRes.data) {
+            if (taxRes.mode === 'supabase' && taxRes.data) {
               const rate = Number(taxRes.data.defaultRate)
               next.taxPercent = Number.isFinite(rate) && rate >= 0 ? rate : 0
             }
-            if (shippingRes.mode === 'firestore' && shippingRes.data) {
+            if (shippingRes.mode === 'supabase' && shippingRes.data) {
               const fee = Number(shippingRes.data.standardShippingFee)
               const freeMin = Number(shippingRes.data.freeShippingMinOrder)
               if (Number.isFinite(fee) && fee >= 0) next.deliveryFee = fee
@@ -824,6 +794,10 @@ export function AdminStoreProvider({ children }) {
           },
         })
 
+        unsubPayments=subscribeCollection('payments',[fsQuery.orderBy('createdAt','desc')],{
+          onData:rows=>{if(!cancelled)setPaymentRows(rows)},
+          onError:error=>{if(!cancelled)setDataStatus(s=>({...s,error}))},
+        })
         unsubOrders = subscribeCollection('orders', [], {
           onData: (rows) => {
             if (cancelled) return
@@ -847,7 +821,6 @@ export function AdminStoreProvider({ children }) {
                 count: normalized.length,
               })
             }
-            setPayments(seedPaymentsFromOrders(normalized))
             setCustomers((prev) => {
               if (prev.length > 0) return prev
               return customersFromOrders(normalized)
@@ -862,7 +835,7 @@ export function AdminStoreProvider({ children }) {
           onError: (message) => {
             if (cancelled) return
             setOrders([])
-            setPayments([])
+            setPaymentRows([])
             setDataStatus({
               loading: false,
               error: message || 'Failed to load orders from Firebase',
@@ -878,7 +851,7 @@ export function AdminStoreProvider({ children }) {
           setCoupons([])
           setCustomers([])
           setOrders([])
-          setPayments([])
+          setPaymentRows([])
           setDataStatus({
             loading: false,
             error: err?.message || 'Failed to load Firebase data',
@@ -892,6 +865,7 @@ export function AdminStoreProvider({ children }) {
 
     return () => {
       cancelled = true
+      unsubPayments()
       unsubOrders()
       unsubNotifications()
     }
@@ -962,7 +936,6 @@ export function AdminStoreProvider({ children }) {
       }
       await upsertDocument('products', product.id, stripUndefined(product))
       setProducts((prev) => [product, ...prev])
-      await publishCatalogChanges([{ id: product.id, action: 'upsert' }])
       invalidateCatalogCache()
       pushToast('Product saved — visible on storefront')
       return product
@@ -997,7 +970,6 @@ export function AdminStoreProvider({ children }) {
       setProducts((prev) =>
         prev.map((p) => (p.id === id ? { ...p, ...patch } : p)),
       )
-      await publishCatalogChanges([{ id, action: 'upsert' }])
       invalidateCatalogCache()
       pushToast('Product updated — storefront refreshed')
     },
@@ -1009,7 +981,6 @@ export function AdminStoreProvider({ children }) {
       try {
         await removeDocument('products', id)
         setProducts((prev) => prev.filter((p) => p.id !== id))
-        await publishCatalogChanges([{ id, action: 'delete' }])
         invalidateCatalogCache()
         pushToast('Product deleted')
       } catch (err) {
@@ -1030,7 +1001,6 @@ export function AdminStoreProvider({ children }) {
       setProducts((prev) =>
         prev.map((p) => (ids.includes(p.id) ? { ...p, ...next } : p)),
       )
-      await publishCatalogChanges(ids.map((id) => ({ id, action: 'upsert' })))
       invalidateCatalogCache()
       pushToast('Products updated')
     },
@@ -1042,7 +1012,6 @@ export function AdminStoreProvider({ children }) {
       try {
         await Promise.all(ids.map((id) => removeDocument('products', id)))
         setProducts((prev) => prev.filter((p) => !ids.includes(p.id)))
-        await publishCatalogChanges(ids.map((id) => ({ id, action: 'delete' })))
         invalidateCatalogCache()
         pushToast(
           `${ids.length} product${ids.length === 1 ? '' : 's'} deleted`,
@@ -1073,7 +1042,6 @@ export function AdminStoreProvider({ children }) {
       }
       await upsertDocument('products', copy.id, stripUndefined(copy))
       setProducts((prev) => [copy, ...prev])
-      await publishCatalogChanges([{ id: copy.id, action: 'upsert' }])
       invalidateCatalogCache()
       pushToast('Product duplicated as Draft')
     },
@@ -1082,21 +1050,13 @@ export function AdminStoreProvider({ children }) {
 
   const adjustStock = useCallback(
     async (productId, delta) => {
-      const current = products.find((p) => p.id === productId)
-      if (!current) return
-      const stock = Math.max(0, (Number(current.stock) || 0) + Number(delta))
-      let status = current.status
-      if (stock === 0 && status === 'Active') status = 'Out of Stock'
-      if (stock > 0 && status === 'Out of Stock') status = 'Active'
-      const patch = { stock, status, updatedAt: new Date().toISOString() }
-      await upsertDocument('products', productId, patch)
+      const patch=await adjustProductStock(productId,Number(delta))
       setProducts((prev) =>
         prev.map((p) => (p.id === productId ? { ...p, ...patch } : p)),
       )
-      await publishCatalogChanges([{ id: productId, action: 'upsert' }])
       invalidateCatalogCache()
     },
-    [products],
+    [],
   )
 
   const createCoupon = useCallback(

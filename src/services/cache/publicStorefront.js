@@ -1,13 +1,13 @@
 import {
-  fsQuery,
-  getDocument,
+  storefrontRevision,
+  publicSnapshot,
   isFirebaseConfigured,
-  listCollection,
-} from '../firestore/repository'
+  listPublic as listCollection,
+} from '../database'
 import { cacheDecision, PUBLIC_CACHE_TTL_MS } from './cachePolicy'
 import { idbDelete, idbGet, idbSet } from './indexedDbCache'
 
-const CACHE_KEY = 'storefront-v1'
+const CACHE_KEY = 'storefront-supabase-v1'
 const LEGACY_LOCAL_KEYS = [
   'noah_catalog_cache_v5',
   'noah_catalog_cache_v4',
@@ -77,83 +77,16 @@ function dropLegacyLocalStorage() {
   }
 }
 
-async function safeRead(label, run) {
-  try {
-    return await run()
-  } catch (err) {
-    console.warn('[storefront]', label, err?.code || err?.message || err)
-    return { mode: 'error', data: null, error: err }
-  }
-}
-
-async function fetchStorefront() {
+async function fetchStorefront(metadataOnly=false) {
   if (!isFirebaseConfigured) return null
-  devLog('storefront MISS — fetching Firestore once')
-  const [
-    products,
-    categories,
-    coupons,
-    banners,
-    blogPosts,
-    homepageSections,
-    reviews,
-    brands,
-    seoSettings,
-    shippingSettings,
-    taxSettings,
-    storeSettings,
-  ] = await Promise.all([
-    safeRead('products', () => listCollection('products')),
-    safeRead('categories', () => listCollection('categories')),
-    safeRead('coupons', () => listCollection('coupons')),
-    safeRead('banners', () =>
-      listCollection('banners', [fsQuery.where('active', '==', true)]),
-    ),
-    safeRead('blogPosts', () =>
-      listCollection('blogPosts', [fsQuery.where('status', '==', 'Published')]),
-    ),
-    safeRead('homepageSections', () => listCollection('homepageSections')),
-    safeRead('reviews', () =>
-      listCollection('reviews', [fsQuery.where('status', '==', 'Approved')]),
-    ),
-    safeRead('brands', () =>
-      listCollection('brands', [fsQuery.where('active', '==', true)]),
-    ),
-    safeRead('seoSettings', () => getDocument('seoSettings', 'default')),
-    safeRead('shippingSettings', () => getDocument('shippingSettings', 'default')),
-    safeRead('taxSettings', () => getDocument('taxSettings', 'default')),
-    safeRead('storeSettings', () => getDocument('storeSettings', 'default')),
-  ])
-
-  const failed = [products, categories].filter((res) => res.mode !== 'firestore')
-  if (failed.length) {
-    const err = new Error('Catalog is temporarily unavailable.')
-    err.code = 'store_unavailable'
-    throw err
+  const rows=await publicSnapshot(metadataOnly)
+  return {
+    revision:rows.revision,
+    products:rows.products || [],categories:rows.categories || [],coupons:rows.coupons || [],
+    banners:rows.banners || [],blogPosts:rows.blogPosts || [],homepageSections:rows.homepageSections || [],
+    reviews:rows.reviews || [],brands:rows.brands || [],seoSettings:rows.seoSettings?.[0] || null,
+    shippingSettings:rows.shippingSettings?.[0] || null,taxSettings:rows.taxSettings?.[0] || null,storeSettings:rows.storeSettings?.[0] || null,
   }
-
-  const data = {
-    products: products.data || [],
-    categories: categories.data || [],
-    coupons: coupons.mode === 'firestore' ? coupons.data || [] : [],
-    banners: banners.mode === 'firestore' ? banners.data || [] : [],
-    blogPosts: blogPosts.mode === 'firestore' ? blogPosts.data || [] : [],
-    homepageSections:
-      homepageSections.mode === 'firestore' ? homepageSections.data || [] : [],
-    reviews: reviews.mode === 'firestore' ? reviews.data || [] : [],
-    brands: brands.mode === 'firestore' ? brands.data || [] : [],
-    seoSettings: seoSettings.mode === 'firestore' ? seoSettings.data : null,
-    shippingSettings:
-      shippingSettings.mode === 'firestore' ? shippingSettings.data : null,
-    taxSettings: taxSettings.mode === 'firestore' ? taxSettings.data : null,
-    storeSettings: storeSettings.mode === 'firestore' ? storeSettings.data : null,
-  }
-  devLog('storefront FETCHED', {
-    products: data.products.length,
-    categories: data.categories.length,
-    banners: data.banners.length,
-  })
-  return data
 }
 
 function fetchDeduped() {
@@ -177,7 +110,17 @@ function fetchDeduped() {
  * A fresh cache returns before any Firestore query is created.
  * Expired cache is returned immediately; refresh happens in the background.
  */
-export async function loadPublicStorefront({ force = false } = {}) {
+let metadata
+let metadataRequest
+export async function loadPublicStorefront({ force = false,metadataOnly=false } = {}) {
+  if(metadataOnly){
+    if(!force && metadata && Date.now()-metadata.at<PUBLIC_CACHE_TTL_MS)return {data:metadata.data,cache:'hit'}
+    metadataRequest ||= fetchStorefront(true).then(data=>{
+      metadata={at:Date.now(),data}
+      return {data,cache:'miss'}
+    }).finally(()=>{metadataRequest=null})
+    return metadataRequest
+  }
   dropLegacyLocalStorage()
   if (!force && memoryEntry && cacheDecision(memoryEntry) === 'hit') {
     devLog('storefront HIT (memory)')
@@ -229,7 +172,7 @@ export async function loadPublicCoupons() {
   if (!couponInflight) {
     couponInflight = listCollection('coupons')
       .then((coupons) => {
-        if (coupons.mode !== 'firestore') {
+        if (coupons.mode !== 'supabase') {
           throw new Error(coupons.error || 'Coupons are unavailable')
         }
         return coupons.data || []
@@ -241,63 +184,17 @@ export async function loadPublicCoupons() {
   return couponInflight
 }
 
-function updatedStamp(value) {
-  if (!value) return 0
-  if (typeof value === 'string') {
-    const time = Date.parse(value)
-    return Number.isFinite(time) ? time : 0
-  }
-  if (typeof value?.toMillis === 'function') {
-    try {
-      return value.toMillis()
-    } catch {
-      return 0
-    }
-  }
-  if (typeof value?.seconds === 'number') return value.seconds * 1000
-  return 0
-}
-
-let freshnessStarted = false
-
-/** One newest-product read. A newer admin edit refreshes the 24-hour catalog. */
+let freshnessStarted=false
 function watchCatalogFreshness(data) {
-  if (freshnessStarted || !data || typeof window === 'undefined') return
-  freshnessStarted = true
-  const local = (data.products || []).reduce(
-    (max, product) => Math.max(max, updatedStamp(product.updatedAt)),
-    0,
-  )
-  listCollection('products', [
-    fsQuery.orderBy('updatedAt', 'desc'),
-    fsQuery.limit(1),
-  ])
-    .then((res) => {
-      if (res.mode !== 'firestore') return
-      const remote = updatedStamp(res.data?.[0]?.updatedAt)
-      if (remote > local) {
-        window.dispatchEvent(new Event('noah:catalog-invalidate'))
-      }
-    })
-    .catch((err) => {
-      devLog('catalog freshness check skipped', err?.message || err)
-    })
-}
-
-/** Update one cached product list without reading the whole catalog again. */
-export async function patchCachedStorefrontProducts(mutator) {
-  const entry = memoryEntry || (await readEntry())
-  if (!entry?.data || !Array.isArray(entry.data.products)) return
-  const products = mutator(entry.data.products)
-  const data = { ...entry.data, products }
-  memoryEntry = {
-    ...entry,
-    data,
-  }
-  await writeEntry(data)
+  if(freshnessStarted)return
+  freshnessStarted=true
+  storefrontRevision().then(revision=>{
+    if(revision!==data.revision)window.dispatchEvent(new Event('noah:catalog-invalidate'))
+  }).catch(()=>{freshnessStarted=false})
 }
 
 export async function invalidatePublicStorefrontCache() {
+  metadata=null
   generation += 1
   memoryEntry = null
   inflight = null

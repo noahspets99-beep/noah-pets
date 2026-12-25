@@ -1,3 +1,4 @@
+import { auth } from '../../lib/firebase'
 /**
  * Payment provider interface.
  * Swap DemoPaymentProvider for RazorpayPaymentProvider without rewriting checkout.
@@ -124,6 +125,7 @@ export class RazorpayPaymentProvider extends PaymentProvider {
   async getPaymentStatus(paymentId) {
     const res = await fetch(
       `${this.statusUrl}/${encodeURIComponent(paymentId)}`,
+      {headers:auth?.currentUser?{Authorization:'Bearer '+await auth.currentUser.getIdToken()}:{}},
     )
     return readJson(res)
   }

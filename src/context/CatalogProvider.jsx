@@ -1,10 +1,10 @@
+import { useLocation } from 'react-router-dom'
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import { getDocument, isFirebaseConfigured, subscribeDocument } from '../services/firestore/repository'
+import { isFirebaseConfigured, watchStorefront } from '../services/database'
 import {
   friendlyStoreError,
   invalidatePublicStorefrontCache,
   loadPublicStorefront,
-  patchCachedStorefrontProducts,
 } from '../services/cache/publicStorefront'
 import {
   FALLBACK_CATALOG_PRODUCTS,
@@ -91,6 +91,7 @@ export function invalidateCatalogCache() {
 }
 
 export function CatalogProvider({ children }) {
+  const metadataOnly=['/shop','/search'].includes(useLocation().pathname)
   const [products, setProducts] = useState(() =>
     isFirebaseConfigured ? [] : FALLBACK_CATALOG_PRODUCTS,
   )
@@ -108,14 +109,14 @@ export function CatalogProvider({ children }) {
     setCategories(mapVisibleCategories(data?.categories || []))
     setCoupons(mapCoupons(data?.coupons || []))
     setBanners(mapVisibleBanners(data?.banners || []))
-    setSource(stale ? 'cache' : 'firestore')
+    setSource(stale ? 'cache' : 'supabase')
   }, [])
 
   const load = useCallback(
     async ({ force = false } = {}) => {
       if (!isFirebaseConfigured) return
       try {
-        const result = await loadPublicStorefront({ force })
+        const result = await loadPublicStorefront({ force,metadataOnly })
         if (result?.data) {
           applyRaw(result.data, { stale: result.cache === 'stale' })
           setError(result.error ? 'Data may be temporarily outdated.' : null)
@@ -128,7 +129,7 @@ export function CatalogProvider({ children }) {
         setLoading(false)
       }
     },
-    [applyRaw],
+    [applyRaw,metadataOnly],
   )
 
   useEffect(() => {
@@ -164,75 +165,14 @@ export function CatalogProvider({ children }) {
   useEffect(() => {
     if (!isFirebaseConfigured) return undefined
     let cancelled = false
-    let skipInitial = true
-    let fallbackUsed = false
-    const seen = new Set()
-
-    const removeProduct = (id) => {
-      setProducts((prev) => prev.filter((product) => product.id !== id))
-      patchCachedStorefrontProducts((products) =>
-        products.filter((product) => product.id !== id),
-      ).catch(() => {})
-    }
-
-    const applyChange = async (change) => {
-      const id = String(change?.id || '')
-      if (!id || cancelled) return
-      if (change.action === 'delete') {
-        removeProduct(id)
-        return
-      }
-      const snap = await getDocument('products', id).catch(() => null)
-      if (cancelled) return
-      const raw = snap?.mode === 'firestore' ? snap.data : null
-      if (!raw) {
-        removeProduct(id)
-        return
-      }
-      const mapped = adminProductToStorefront({ ...raw, id })
-      if (!isStorefrontVisible(mapped)) {
-        removeProduct(id)
-        return
-      }
-      setProducts((prev) => [mapped, ...prev.filter((product) => product.id !== id)])
-      patchCachedStorefrontProducts((products) => [
-        { ...raw, id },
-        ...products.filter((product) => product.id !== id),
-      ]).catch(() => {})
-    }
-
-    const unsub = subscribeDocument('storeSettings', 'default', {
-      onData: (doc) => {
-        if (cancelled) return
-        const changes = Array.isArray(doc?.catalogChanges) ? doc.catalogChanges : []
-        if (skipInitial) {
-          skipInitial = false
-          changes.forEach((change) => seen.add(`${change.id}:${change.at}`))
-          return
-        }
-        const fresh = changes.filter((change) => {
-          const key = `${change.id}:${change.at}`
-          if (seen.has(key)) return false
-          seen.add(key)
-          return true
-        })
-        fresh.forEach((change) => {
-          applyChange(change).catch((err) => {
-            console.warn('[catalog] product sync', err?.message || err)
-          })
-        })
-      },
-      onError: () => {
-        if (cancelled || fallbackUsed) return
-        fallbackUsed = true
-        load({ force: true }).catch(() => {})
-      },
+    let timer
+    const unsubscribe=watchStorefront(()=>{
+      clearTimeout(timer)
+      timer=setTimeout(()=>{
+        if(!cancelled) window.dispatchEvent(new Event('noah:catalog-invalidate'))
+      },150)
     })
-
-    return () => {
-      cancelled = true
-      unsub()
-    }
+    return ()=>{cancelled=true;clearTimeout(timer);unsubscribe()}
   }, [load])
 
   const value = useMemo(() => {

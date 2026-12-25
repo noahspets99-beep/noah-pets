@@ -1,3 +1,5 @@
+import {useProductPage} from '../context/useProductPage'
+import {isFirebaseConfigured} from '../services/database'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Search } from 'lucide-react'
@@ -26,13 +28,16 @@ function SearchInner({ initialQ, pet }) {
     setParams(nextParams, { replace: true })
   }, [debounced, initialQ, pet, setParams])
 
-  const results = useMemo(() => {
+  const local = useMemo(() => {
     if (!debounced.trim()) return []
     const found = searchProducts(debounced)
     if (!pet) return found
     return found.filter((product) => productMatchesPet(product, pet))
   }, [debounced, pet, searchProducts])
 
+  const remote=useProductPage({enabled:isFirebaseConfigured && Boolean(debounced.trim()),pet,term:debounced.trim(),sort:'match',continuous:true})
+  const results=isFirebaseConfigured?remote.items:local
+  const count=isFirebaseConfigured?remote.total:local.length
   const emptyQuery = !debounced.trim()
 
   return (
@@ -74,14 +79,14 @@ function SearchInner({ initialQ, pet }) {
           </Link>
           .
         </p>
-      ) : results.length === 0 ? (
+      ) : remote.loading ? <p className="mt-8 text-sm text-muted">Loading products?</p> : remote.error ? <p role="alert">Search is unavailable.</p> : count === 0 ? (
         <p className="mt-8 text-sm text-muted">
           No products found for “{debounced}”.
         </p>
       ) : (
         <>
           <p className="mt-6 text-sm text-muted">
-            {results.length} result{results.length === 1 ? '' : 's'}
+            {count} result{count === 1 ? '' : 's'}
           </p>
           <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
             {results.map((product) => (
@@ -90,6 +95,7 @@ function SearchInner({ initialQ, pet }) {
           </div>
         </>
       )}
+      <div ref={remote.sentinel} aria-hidden="true" />
     </div>
   )
 }

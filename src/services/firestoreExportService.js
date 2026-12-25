@@ -1,26 +1,5 @@
-/**
- * Admin-only, strictly read-only Firestore discovery & CSV/ZIP export service.
- *
- * Tier 1 (Primary): Trusted backend Admin SDK endpoints (`/api/admin/export/*`)
- *   for complete dynamic root + recursive subcollection enumeration.
- * Tier 2 (Fallback): Authenticated Admin Client SDK mode reusing `db` & `auth`
- *   from `src/lib/firebase.js` when server Admin SDK credentials are unconfigured
- *   or the local `/api` dev server is offline.
- *
- * Never weakens security rules, never exposes secrets, and never performs writes.
- */
-import {
-  collection,
-  documentId,
-  getCountFromServer,
-  getDocs,
-  limit,
-  orderBy,
-  query,
-  startAfter,
-} from 'firebase/firestore'
 import { isAdminUser } from '../config/admin'
-import { auth, db, isFirebaseConfigured } from '../lib/firebase'
+import { auth, isFirebaseConfigured } from '../lib/firebase'
 import {
   buildUniqueCsvFilename,
   formatBackupZipFilename,
@@ -143,7 +122,7 @@ async function withRetry(fn, { retries = 2, baseDelayMs = 600, signal } = {}) {
 }
 
 function assertAdminSession() {
-  if (!isFirebaseConfigured || !db || !auth) {
+  if (!isFirebaseConfigured || !auth) {
     const err = new Error(
       'Firebase is not configured. Check your VITE_FIREBASE_* environment variables.',
     )
@@ -162,183 +141,6 @@ function assertAdminSession() {
     throw err
   }
   return user
-}
-
-function parseCollectionPathInfo(collectionPath) {
-  const segments = String(collectionPath || '')
-    .split('/')
-    .map((s) => s.trim())
-    .filter(Boolean)
-  const hierarchySegments = []
-  const displaySegments = []
-
-  for (let i = 0; i < segments.length; i += 1) {
-    if (i % 2 === 0) {
-      hierarchySegments.push(segments[i])
-      displaySegments.push(segments[i])
-    } else {
-      displaySegments.push('{doc}')
-    }
-  }
-
-  return {
-    segments,
-    collectionId: segments[segments.length - 1] || '',
-    hierarchyKey: hierarchySegments.join('/'),
-    displayPath: displaySegments.join('/'),
-    type: segments.length > 1 ? 'subcollection' : 'collection',
-    depth: Math.floor(segments.length / 2),
-  }
-}
-
-function parentMetaFromPath(docPath) {
-  const parts = String(docPath || '').split('/').filter(Boolean)
-  if (parts.length < 4) {
-    return { parentDocumentId: null, parentCollectionPath: null }
-  }
-  return {
-    parentDocumentId: parts[parts.length - 3],
-    parentCollectionPath: parts.slice(0, parts.length - 3).join('/'),
-  }
-}
-
-function normalizeCustomPath(raw) {
-  return String(raw || '')
-    .trim()
-    .replace(/^\/+|\/+$/g, '')
-    .replace(/\/+/g, '/')
-}
-
-function isTemplatePath(path) {
-  const segments = path.split('/').filter(Boolean)
-  return segments.some(
-    (seg, idx) => idx % 2 === 1 && (seg === '{doc}' || seg === '*'),
-  )
-}
-
-async function listParentDocumentIds(collectionPath, signal) {
-  const ids = []
-  let cursor = null
-  const colRef = collection(db, collectionPath)
-
-  while (true) {
-    throwIfAborted(signal)
-    const constraints = cursor
-      ? [orderBy(documentId()), startAfter(cursor), limit(BATCH_SIZE)]
-      : [orderBy(documentId()), limit(BATCH_SIZE)]
-    const snap = await withRetry(() => getDocs(query(colRef, ...constraints)), {
-      signal,
-    })
-    for (const docSnap of snap.docs) {
-      ids.push(docSnap.id)
-    }
-    if (snap.docs.length < BATCH_SIZE) break
-    cursor = snap.docs[snap.docs.length - 1].id
-  }
-
-  return ids
-}
-
-/**
- * Expands template paths like `orders/{doc}/events` or `users/{doc}/pets` into
- * concrete Firestore collection paths by reading parent document IDs.
- */
-async function expandCustomPath(rawPath, signal) {
-  const cleaned = normalizeCustomPath(rawPath)
-  if (!cleaned) return { concretePaths: [], error: null, displayPath: '' }
-
-  const segments = cleaned.split('/').filter(Boolean)
-  if (segments.some((s) => s === '.' || s === '..')) {
-    return {
-      concretePaths: [],
-      error: `Invalid path "${cleaned}".`,
-      displayPath: cleaned,
-    }
-  }
-  if (segments.length % 2 !== 1) {
-    return {
-      concretePaths: [],
-      error: `Path "${cleaned}" must point to a collection (odd number of segments, e.g. "orders/{doc}/items").`,
-      displayPath: cleaned,
-    }
-  }
-
-  if (!isTemplatePath(cleaned)) {
-    return {
-      concretePaths: [cleaned],
-      error: null,
-      displayPath: parseCollectionPathInfo(cleaned).displayPath,
-    }
-  }
-
-  let currentPrefixes = ['']
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i]
-    if (i % 2 === 0) {
-      currentPrefixes = currentPrefixes.map((prefix) =>
-        prefix ? `${prefix}/${seg}` : seg,
-      )
-    } else if (seg === '{doc}' || seg === '*') {
-      const nextPrefixes = []
-      for (const parentColPath of currentPrefixes) {
-        try {
-          const docIds = await listParentDocumentIds(parentColPath, signal)
-          for (const docId of docIds) {
-            nextPrefixes.push(`${parentColPath}/${docId}`)
-          }
-        } catch (err) {
-          return {
-            concretePaths: [],
-            error: `Could not read parent collection "${parentColPath}": ${friendlyFirestoreError(err)}`,
-            displayPath: cleaned.replace(/\*/g, '{doc}'),
-          }
-        }
-      }
-      currentPrefixes = nextPrefixes
-      if (currentPrefixes.length === 0) break
-    } else {
-      currentPrefixes = currentPrefixes.map((prefix) => `${prefix}/${seg}`)
-    }
-  }
-
-  return {
-    concretePaths: currentPrefixes,
-    error: null,
-    displayPath: cleaned.replace(/\*/g, '{doc}'),
-  }
-}
-
-async function probeConcreteCollectionClient(concretePath, signal) {
-  throwIfAborted(signal)
-  const colRef = collection(db, concretePath)
-  try {
-    const countSnap = await getCountFromServer(colRef)
-    const count = Number(countSnap.data()?.count) || 0
-    return { accessible: true, documentCount: count, error: null }
-  } catch (err) {
-    if (isAbortError(err) || isPermissionError(err)) {
-      return {
-        accessible: false,
-        documentCount: null,
-        error: friendlyFirestoreError(err),
-      }
-    }
-    // Fallback if aggregation count fails for a non-permission reason
-    try {
-      const sampleSnap = await getDocs(query(colRef, limit(1)))
-      return {
-        accessible: true,
-        documentCount: sampleSnap.empty ? 0 : null,
-        error: null,
-      }
-    } catch (fallbackErr) {
-      return {
-        accessible: false,
-        documentCount: null,
-        error: friendlyFirestoreError(fallbackErr),
-      }
-    }
-  }
 }
 
 async function parseJsonSafe(res) {
@@ -361,256 +163,23 @@ function assignFilenames(collections) {
   }))
 }
 
-async function probeAndMergeCustomPathsClient(
-  existingCollections,
-  customPaths,
-  signal,
-) {
-  if (!customPaths.length) return existingCollections
-  const byKey = new Map(existingCollections.map((c) => [c.key, { ...c, concretePaths: [...c.concretePaths] }]))
-
-  for (const rawCustom of customPaths) {
-    const normalized = normalizeCustomPath(rawCustom)
-    if (!normalized) continue
-    const expanded = await expandCustomPath(normalized, signal)
-    const info = parseCollectionPathInfo(normalized.replace(/\*/g, '{doc}'))
-
-    if (expanded.error) {
-      if (!byKey.has(info.hierarchyKey)) {
-        byKey.set(info.hierarchyKey, {
-          key: info.hierarchyKey,
-          path: info.hierarchyKey,
-          displayPath: expanded.displayPath || info.displayPath,
-          collectionId: info.collectionId,
-          type: info.type,
-          depth: info.depth,
-          concretePaths: [],
-          documentCount: null,
-          accessible: false,
-          error: expanded.error,
-          isCustom: true,
-        })
-      }
-      continue
-    }
-
-    if (expanded.concretePaths.length === 0) {
-      if (!byKey.has(info.hierarchyKey)) {
-        byKey.set(info.hierarchyKey, {
-          key: info.hierarchyKey,
-          path: info.hierarchyKey,
-          displayPath: expanded.displayPath || info.displayPath,
-          collectionId: info.collectionId,
-          type: info.type,
-          depth: info.depth,
-          concretePaths: [],
-          documentCount: 0,
-          accessible: true,
-          error: null,
-          isCustom: true,
-        })
-      }
-      continue
-    }
-
-    const entry = byKey.get(info.hierarchyKey) || {
-      key: info.hierarchyKey,
-      path: info.hierarchyKey,
-      displayPath: info.displayPath,
-      collectionId: info.collectionId,
-      type: info.type,
-      depth: info.depth,
-      concretePaths: [],
-      documentCount: 0,
-      accessible: true,
-      error: null,
-      isCustom: true,
-    }
-
-    for (const concretePath of expanded.concretePaths) {
-      if (entry.concretePaths.includes(concretePath)) continue
-      const probe = await probeConcreteCollectionClient(concretePath, signal)
-      if (!probe.accessible) {
-        entry.concretePaths.push(concretePath)
-        entry.accessible = false
-        entry.error = entry.error
-          ? `${entry.error}; ${probe.error}`
-          : probe.error
-      } else if (probe.documentCount === 0 && info.type === 'subcollection' && expanded.concretePaths.length > 1) {
-        // Skip empty child paths when expanding wildcard templates
-        continue
-      } else {
-        entry.concretePaths.push(concretePath)
-        if (entry.documentCount !== null && probe.documentCount !== null) {
-          entry.documentCount += probe.documentCount
-        } else if (probe.documentCount !== null) {
-          entry.documentCount = probe.documentCount
-        }
-      }
-    }
-
-    byKey.set(info.hierarchyKey, entry)
+export async function discoverFirestoreCollections({customPaths=[],includeEmptySchemaCollections=false,signal}={}) {
+  const user=assertAdminSession()
+  const res=await fetch('/api/admin/export/collections',{headers:{Authorization:'Bearer '+await user.getIdToken()},signal})
+  const json=await parseJsonSafe(res)
+  if (!res.ok || !json?.ok) throw Error(json?.message || 'Database export unavailable.')
+  const entries=json.collections
+  const known=new Set(entries.map(c=>c.key))
+  const extra=includeEmptySchemaCollections ? [...KNOWN_PROJECT_COLLECTIONS,...customPaths] : customPaths
+  for(const name of new Set(extra)){
+    if(name && !known.has(name)) entries.push({key:name,path:name,displayPath:name,collectionId:name,type:'collection',concretePaths:[name],documentCount:0,accessible:true})
   }
-
-  return Array.from(byKey.values()).sort((a, b) => {
-    if (a.type !== b.type) return a.type === 'collection' ? -1 : 1
-    return a.displayPath.localeCompare(b.displayPath)
-  })
+  return {mode:'admin-sdk',collections:assignFilenames(entries),emptySkippedCount:KNOWN_PROJECT_COLLECTIONS.filter(n=>!known.has(n)&&!includeEmptySchemaCollections).length}
 }
 
-/**
- * Discovers accessible Firestore collections dynamically (Admin SDK backend first,
- * Authenticated Admin Client SDK fallback if Admin SDK credentials are absent or offline).
- */
-export async function discoverFirestoreCollections({
-  customPaths = [],
-  includeEmptySchemaCollections = false,
-  signal,
-} = {}) {
-  const user = assertAdminSession()
-  throwIfAborted(signal)
-
-  const idToken = await user.getIdToken()
-  let backendMessage
-
-  try {
-    const res = await fetch('/api/admin/export/collections', {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-      },
-      signal,
-    })
-
-    const json = await parseJsonSafe(res)
-
-    if (res.ok && json?.ok && Array.isArray(json.collections)) {
-      const normalized = json.collections.map((c) => ({
-        ...c,
-        concretePaths:
-          Array.isArray(c.concretePaths) && c.concretePaths.length
-            ? c.concretePaths
-            : [c.path || c.key],
-        status: c.accessible === false ? 'error' : 'idle',
-      }))
-
-      // Include any extra custom paths the admin explicitly asked to probe
-      const extraCustom = customPaths
-        .map(normalizeCustomPath)
-        .filter((p) => p && !normalized.some((c) => c.key === p || c.displayPath === p))
-
-      const merged = extraCustom.length
-        ? await probeAndMergeCustomPathsClient(normalized, extraCustom, signal)
-        : normalized
-
-      return {
-        mode: 'admin-sdk',
-        backendMessage: null,
-        collections: assignFilenames(merged),
-        emptySkippedCount: 0,
-      }
-    }
-
-    // Never fall back on genuine authorization/authentication failures
-    if (res.status === 401 || res.status === 403) {
-      const err = new Error(
-        json?.message || 'Admin authorization failed for database export.',
-      )
-      err.code = json?.error || (res.status === 403 ? 'permission-denied' : 'unauthenticated')
-      throw err
-    }
-
-    if (res.status === 503 && json?.error === 'admin_sdk_unconfigured') {
-      backendMessage =
-        json.message ||
-        'Server Admin SDK credentials are not configured. Using Authenticated Client SDK mode.'
-    } else if (res.status >= 500 || !json) {
-      backendMessage =
-        'Backend export API is unavailable right now. Using Authenticated Client SDK mode.'
-    } else {
-      backendMessage =
-        json?.message ||
-        'Backend enumeration unavailable. Using Authenticated Client SDK mode.'
-    }
-  } catch (err) {
-    if (
-      isAbortError(err) ||
-      err?.code === 'permission-denied' ||
-      err?.code === 'unauthenticated'
-    ) {
-      throw err
-    }
-    backendMessage =
-      'Local/server export API is offline. Using Authenticated Client SDK mode.'
-  }
-
-  // Tier 2: Authenticated Admin Client SDK discovery across all 24 schema collections
-  const results = []
-  let emptySkippedCount = 0
-
-  for (const name of KNOWN_PROJECT_COLLECTIONS) {
-    throwIfAborted(signal)
-    const probe = await probeConcreteCollectionClient(name, signal)
-    if (!probe.accessible) {
-      results.push({
-        key: name,
-        path: name,
-        displayPath: name,
-        collectionId: name,
-        type: 'collection',
-        depth: 0,
-        concretePaths: [name],
-        documentCount: null,
-        accessible: false,
-        error: probe.error,
-        status: 'error',
-      })
-      continue
-    }
-
-    if (probe.documentCount === 0 && !includeEmptySchemaCollections) {
-      emptySkippedCount += 1
-      continue
-    }
-
-    results.push({
-      key: name,
-      path: name,
-      displayPath: name,
-      collectionId: name,
-      type: 'collection',
-      depth: 0,
-      concretePaths: [name],
-      documentCount: probe.documentCount,
-      accessible: true,
-      error: null,
-      status: 'idle',
-    })
-  }
-
-  const withCustom = await probeAndMergeCustomPathsClient(
-    results,
-    customPaths,
-    signal,
-  )
-
-  return {
-    mode: 'client-sdk',
-    backendMessage,
-    collections: assignFilenames(withCustom),
-    emptySkippedCount,
-  }
-}
-
-/**
- * Exports all documents of a single collection entry (across all its concrete paths)
- * using cursor pagination, retry backoff, and duplicate elimination.
- * Strictly read-only.
- */
 export async function exportSingleCollection(
   collectionEntry,
   {
-    mode = 'client-sdk',
     onProgress,
     onSubcollectionsDiscovered,
     signal,
@@ -636,7 +205,7 @@ export async function exportSingleCollection(
     while (hasMore) {
       throwIfAborted(signal)
 
-      if (mode === 'admin-sdk') {
+      {
         const page = await withRetry(
           async () => {
             const idToken = await user.getIdToken()
@@ -693,39 +262,6 @@ export async function exportSingleCollection(
 
         hasMore = Boolean(page.hasMore && page.nextCursor)
         cursor = page.nextCursor || null
-      } else {
-        const colRef = collection(db, concretePath)
-        const snap = await withRetry(
-          async () => {
-            const constraints = cursor
-              ? [orderBy(documentId()), startAfter(cursor), limit(BATCH_SIZE)]
-              : [orderBy(documentId()), limit(BATCH_SIZE)]
-            return getDocs(query(colRef, ...constraints))
-          },
-          { retries: 2, baseDelayMs: 600, signal },
-        )
-
-        for (const docSnap of snap.docs) {
-          const docPath = docSnap.ref?.path || `${concretePath}/${docSnap.id}`
-          if (seenPaths.has(docPath)) {
-            duplicatesSkipped += 1
-            continue
-          }
-          seenPaths.add(docPath)
-          const parentMeta = parentMetaFromPath(docPath)
-          allDocs.push({
-            id: docSnap.id,
-            path: docPath,
-            parentDocumentId: parentMeta.parentDocumentId,
-            parentCollectionPath: parentMeta.parentCollectionPath,
-            data: docSnap.data(),
-          })
-        }
-
-        hasMore = snap.docs.length === BATCH_SIZE
-        cursor = hasMore && snap.docs.length > 0
-          ? snap.docs[snap.docs.length - 1].id
-          : null
       }
 
       onProgress?.({

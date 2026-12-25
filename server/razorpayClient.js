@@ -139,5 +139,5 @@ export async function fetchRazorpayPayment(paymentId) {
 }
 
 export function isSuccessfulPaymentStatus(status) {
-  return status === 'captured' || status === 'authorized'
+  return status === 'captured'
 }

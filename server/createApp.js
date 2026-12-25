@@ -1,4 +1,7 @@
+import { Buffer } from 'node:buffer'
+import process from 'node:process'
 import express from 'express'
+import { transaction } from './database.js'
 import cors from 'cors'
 import {
   assertOrderAccess,
@@ -9,15 +12,9 @@ import {
   initAdmin,
   markOrderPaid,
   resolveVerifiedUid,
-  updateOrder,
+  reserveInventory,
 } from './orders.js'
-import {
-  calculateTotals,
-  lookupCouponDoc,
-  resolveLineItem,
-  resolveTaxRate,
-  resolveShippingSettings,
-} from './pricing.js'
+import { priceCart } from './pricing.js'
 import {
   createRazorpayOrder,
   fetchRazorpayPayment,
@@ -26,7 +23,7 @@ import {
   verifyCheckoutSignature,
   verifyWebhookSignature,
 } from './razorpayClient.js'
-import { requireAdmin } from './adminAuth.js'
+import { ensureDatabaseRole, requireAdmin } from './adminAuth.js'
 import { registerFirestoreExportRoutes } from './firestoreExport.js'
 import { publicError, rupeesToPaise, razorpayReceiptForOrder } from './util.js'
 
@@ -67,30 +64,26 @@ async function optionalAuthenticatedUid(req) {
   return resolveVerifiedUid(req)
 }
 
-async function attachRazorpayOrder(order) {
-  if (order.paymentStatus === 'Paid') {
-    throw publicError(409, 'already_paid', 'Order is already paid.')
-  }
-  if (order.status === 'Cancelled') {
-    throw publicError(400, 'order_cancelled', 'Order has been cancelled.')
-  }
-
-  const { keyId } = getRazorpayCredentials()
-  const amountPaise = rupeesToPaise(order.total)
-  if (!Number.isInteger(amountPaise) || amountPaise < 100) {
-    throw publicError(400, 'invalid_amount', 'Order amount is too low to charge.')
-  }
-
-  const rzpOrder = await createRazorpayOrder({
-    amountPaise,
-    currency: order.currency || 'INR',
-    // Never use the customer-facing 6-digit ID as Razorpay receipt alone —
-    // receipt must be unique per Razorpay merchant and is separate from order.id
-    receipt: razorpayReceiptForOrder(order.id),
-    notes: {
-      internalOrderId: String(order.id),
-    },
+async function attachRazorpayOrder(input) {
+  const {keyId}=getRazorpayCredentials()
+  const {order,amountPaise,receipt}=await transaction(async db=>{
+    const result=await db.query("select data from public.noah_records where collection='orders' and id=$1 for update",[String(input.id)])
+    const order=result.rows[0]?.data
+    if(!order)throw publicError(404,'order_not_found','Order unavailable.')
+    if(order.paymentStatus==='Paid')throw publicError(409,'already_paid','Order is already paid.')
+    if(order.status==='Cancelled')throw publicError(409,'order_cancelled','Order has been cancelled.')
+    const amountPaise=rupeesToPaise(order.total)
+    if(!Number.isInteger(amountPaise)||amountPaise<100)throw publicError(400,'invalid_amount','Order amount is too low to charge.')
+    const receipt=razorpayReceiptForOrder(order.id)
+    if(!order.razorpayOrderId){
+      const request=await db.query('insert into noah_private.gateway_requests(order_id,receipt) values($1,$2) on conflict(order_id) do nothing',[String(order.id),receipt])
+      if(!request.rowCount)throw publicError(409,'gateway_pending','Payment initialization is awaiting confirmation.')
+    }
+    await reserveInventory(db,order)
+    return {order,amountPaise,receipt}
   })
+  const rzpOrder=order.razorpayOrderId ? {id:order.razorpayOrderId,amount:order.paymentAmountPaise,currency:order.currency,status:'created'} :
+    await createRazorpayOrder({amountPaise,currency:order.currency || 'INR',receipt,notes:{internalOrderId:String(order.id)}})
 
   const razorpayAmountPaise = Number(rzpOrder.amount)
   const razorpayCurrency = String(rzpOrder.currency || 'INR').toUpperCase()
@@ -112,12 +105,12 @@ async function attachRazorpayOrder(order) {
     throw publicError(502, 'razorpay_create_failed', 'Invalid Razorpay order response.')
   }
 
-  await updateOrder(order.id, {
+  if(!order.razorpayOrderId) await getDb().query("update public.noah_records set data=data||$2::jsonb where collection='orders' and id=$1",[String(order.id),{
     razorpayOrderId: rzpOrder.id,
     paymentProvider: 'razorpay',
     paymentStatus: 'Pending',
-    paymentAmountPaise: razorpayAmountPaise,
-  })
+    paymentAmountPaise: razorpayAmountPaise,updatedAt:new Date().toISOString(),
+  }])
 
   console.log('[payments] create-order ok', {
     internalOrderId: order.id,
@@ -175,7 +168,8 @@ export function createApp() {
       pathOnly.startsWith('/orders') ||
       pathOnly.startsWith('/checkout') ||
       pathOnly.startsWith('/payments') ||
-      pathOnly.startsWith('/admin')
+      pathOnly.startsWith('/admin') ||
+      pathOnly.startsWith('/auth/')
 
     if (apiRelative) {
       req.url = `/api${pathOnly.startsWith('/') ? pathOnly : `/${pathOnly}`}${qs}`
@@ -210,14 +204,8 @@ export function createApp() {
     async (req, res) => {
       try {
         const signature = req.headers['x-razorpay-signature']
-        const rawBody = Buffer.isBuffer(req.body)
-          ? req.body
-          : Buffer.from(
-              typeof req.body === 'string'
-                ? req.body
-                : JSON.stringify(req.body || {}),
-            )
-
+        if (!Buffer.isBuffer(req.body)) throw publicError(400,'invalid_body','Raw webhook body required.')
+        const rawBody=req.body
         verifyWebhookSignature(rawBody, signature)
         const event = JSON.parse(rawBody.toString('utf8'))
         await handleWebhookEvent(event)
@@ -229,6 +217,11 @@ export function createApp() {
   )
 
   app.use(express.json({ limit: '256kb' }))
+
+  app.post('/api/auth/database-role', async (req,res)=>{
+    try {await ensureDatabaseRole(req);res.sendStatus(204)}
+    catch(error){sendError(res,error)}
+  })
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'noah-payments', runtime: 'vercel' })
@@ -281,39 +274,18 @@ export function createApp() {
         throw publicError(400, 'invalid_customer', 'Customer details are required.')
       }
 
-      const db = getDb()
-      const lines = await Promise.all(
-        items.slice(0, 50).map((raw) =>
-          resolveLineItem(db, {
-            productId: raw.productId || raw.id,
-            variantId: raw.variantId || null,
-            quantity: raw.quantity,
-          }),
-        ),
-      )
-
-      const couponDoc = await lookupCouponDoc(db, couponCode)
-      const taxRate = await resolveTaxRate(db)
-      const shippingSettings = await resolveShippingSettings(db)
-      const totals = calculateTotals(lines, couponCode, couponDoc, {
-        taxRate,
-        ...shippingSettings,
-      })
+      const {lines,totals}=await priceCart(getDb(),items,couponCode)
       if (totals.total < 1) {
         throw publicError(400, 'invalid_amount', 'Order total must be at least ₹1.')
       }
 
-      const authHeader = req.headers.authorization || ''
-      const writeIdToken = authHeader.startsWith('Bearer ')
-        ? authHeader.slice(7).trim()
-        : null
       const { order, accessToken } = await createPendingOrder({
+        requestKey:req.body?.requestKey,
         lineItems: lines,
         totals,
         customer,
         shippingAddress: shippingAddress || customer,
         customerId: authUid || null,
-        writeIdToken,
         paymentMethod: 'manual_whatsapp',
         paymentProvider: 'manual_whatsapp',
       })
@@ -360,29 +332,11 @@ export function createApp() {
         throw publicError(400, 'invalid_customer', 'Customer details are required.')
       }
 
-      const db = getDb()
-      const lines = await Promise.all(
-        items.slice(0, 50).map((raw) =>
-          resolveLineItem(db, {
-            productId: raw.productId || raw.id,
-            variantId: raw.variantId || null,
-            quantity: raw.quantity,
-          }),
-        ),
-      )
-
-      const couponDoc = await lookupCouponDoc(db, couponCode)
-      const taxRate = await resolveTaxRate(db)
-      const shippingSettings = await resolveShippingSettings(db)
-      const totals = calculateTotals(lines, couponCode, couponDoc, {
-        taxRate,
-        ...shippingSettings,
-      })
+      const {lines,totals}=await priceCart(getDb(),items,couponCode)
       console.info('[checkout/razorpay] totals', {
         itemCount: lines.length,
         subtotal: totals.subtotal,
         tax: totals.tax,
-        taxRate,
         shipping: totals.shipping,
         discount: totals.discount,
         total: totals.total,
@@ -391,17 +345,13 @@ export function createApp() {
         throw publicError(400, 'invalid_amount', 'Order total must be at least ₹1.')
       }
 
-      const authHeader = req.headers.authorization || ''
-      const writeIdToken = authHeader.startsWith('Bearer ')
-        ? authHeader.slice(7).trim()
-        : null
       const { order, accessToken } = await createPendingOrder({
+        requestKey:req.body?.requestKey,
         lineItems: lines,
         totals,
         customer,
         shippingAddress: shippingAddress || customer,
         customerId: authUid || null,
-        writeIdToken,
       })
 
       const checkout = await attachRazorpayOrder(order)
@@ -465,9 +415,6 @@ export function createApp() {
       const order = await getOrder(orderId)
       const authUid = await optionalAuthenticatedUid(req)
       assertOrderAccess(order, accessToken, authUid)
-      const writeIdToken = req.headers.authorization?.startsWith('Bearer ')
-        ? req.headers.authorization.slice(7).trim()
-        : null
 
       verifyCheckoutSignature({
         razorpay_order_id,
@@ -484,11 +431,11 @@ export function createApp() {
       }
 
       const payment = await fetchRazorpayPayment(razorpay_payment_id)
-      if (!isSuccessfulPaymentStatus(payment.status)) {
+      if (!['captured','authorized'].includes(payment.status)) {
         throw publicError(400, 'payment_not_captured', 'Payment is not completed.')
       }
 
-      if (payment.order_id && payment.order_id !== razorpay_order_id) {
+      if (payment.order_id !== razorpay_order_id || payment.id !== razorpay_payment_id) {
         throw publicError(
           400,
           'order_mismatch',
@@ -497,12 +444,18 @@ export function createApp() {
       }
 
       const expectedPaise = rupeesToPaise(order.total)
-      if (Number(payment.amount) !== expectedPaise) {
+      if (payment.currency !== order.currency || Number(payment.amount) !== expectedPaise) {
         throw publicError(
           400,
           'amount_mismatch',
           'Paid amount does not match the order total.',
         )
+      }
+
+      if(payment.status==='authorized' && order.paymentStatus!=='Paid'){
+        const safe={...order}
+        delete safe.accessTokenHash
+        return res.status(202).json({provider:'razorpay',status:'pending',order:safe,orderId:safe.id})
       }
 
       const { order: paidOrder, alreadyPaid, persisted } = await markOrderPaid({
@@ -511,13 +464,12 @@ export function createApp() {
         razorpayPaymentId: razorpay_payment_id,
         paymentMethod: payment.method || null,
         amountPaise: expectedPaise,
-        writeIdToken,
       })
 
       console.info('[payments] verify ok', {
         orderId: paidOrder.id,
         alreadyPaid: Boolean(alreadyPaid),
-        firestorePersisted: persisted !== false,
+        databasePersisted: persisted !== false,
       })
 
       return res.json({
@@ -541,11 +493,13 @@ export function createApp() {
 
   app.get('/api/payments/razorpay/status/:paymentId', async (req, res) => {
     try {
-      await requireAuthenticatedUid(req)
+      const uid=await requireAuthenticatedUid(req)
       const paymentId = req.params.paymentId
       if (!paymentId) {
         throw publicError(400, 'missing_payment_id', 'Payment ID is required.')
       }
+      const owned=await getDb().query("select 1 from public.noah_records where collection='payments' and id=$1 and data->>'customerId'=$2",[paymentId,uid])
+      if (!owned.rowCount) throw publicError(404,'payment_not_found','Payment unavailable.')
       const payment = await fetchRazorpayPayment(paymentId)
       return res.json({
         paymentId: payment.id,
@@ -571,7 +525,8 @@ export function createApp() {
         req.query.accessToken || req.headers['x-order-access-token'],
         authUid,
       )
-      const { accessTokenHash, ...safe } = order
+      const safe={...order}
+      delete safe.accessTokenHash
       return res.json({ order: safe })
     } catch (err) {
       return sendError(res, err)
@@ -591,8 +546,7 @@ async function handleWebhookEvent(event) {
   if (!paymentEntity) return
 
   if (
-    eventType === 'payment.captured' ||
-    eventType === 'payment.authorized'
+    eventType === 'payment.captured'
   ) {
     const razorpayPaymentId = paymentEntity.id
     const razorpayOrderId = paymentEntity.order_id
@@ -604,8 +558,7 @@ async function handleWebhookEvent(event) {
     if (!order && razorpayOrderId) {
       order = await getOrderByRazorpayOrderId(razorpayOrderId)
     }
-    if (!order) return
-    if (order.paymentStatus === 'Paid') return
+    if (!order) throw publicError(503,'order_pending','Order reconciliation pending.')
 
     if (
       !isSuccessfulPaymentStatus(paymentEntity.status) &&
@@ -615,7 +568,7 @@ async function handleWebhookEvent(event) {
     }
 
     const expectedPaise = rupeesToPaise(order.total)
-    if (Number(paymentEntity.amount) !== expectedPaise) {
+    if (paymentEntity.currency !== order.currency || Number(paymentEntity.amount) !== expectedPaise) {
       console.error('Webhook amount mismatch for order', order.id)
       return
     }

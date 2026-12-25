@@ -1,6 +1,5 @@
 import { initializeApp, getApps, getApp } from 'firebase/app'
 import { getAuth } from 'firebase/auth'
-import { getFirestore } from 'firebase/firestore'
 import { getStorage } from 'firebase/storage'
 
 const firebaseConfig = {
@@ -22,14 +21,12 @@ export const isFirebaseConfigured = Boolean(
 
 let app = null
 let auth = null
-let db = null
 let storage = null
 
 if (isFirebaseConfigured) {
   app = getApps().length ? getApp() : initializeApp(firebaseConfig)
   auth = getAuth(app)
-  db = getFirestore(app)
   storage = getStorage(app)
 }
 
-export { app, auth, db, storage, firebaseConfig }
+export { app, auth, storage, firebaseConfig }

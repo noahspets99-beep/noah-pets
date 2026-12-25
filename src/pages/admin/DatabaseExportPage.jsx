@@ -152,7 +152,7 @@ export default function DatabaseExportPage() {
         applyDiscoveryResult(result)
       } catch (err) {
         if (!mountedRef.current) return
-        setScanError(err?.message || 'Failed to detect Firestore collections.')
+        setScanError(err?.message || 'Failed to detect database collections.')
         setScanning(false)
       }
     },
@@ -175,7 +175,7 @@ export default function DatabaseExportPage() {
       })
       .catch((err) => {
         if (cancelled || err?.name === 'AbortError') return
-        setScanError(err?.message || 'Failed to detect Firestore collections.')
+        setScanError(err?.message || 'Failed to detect database collections.')
         setScanning(false)
       })
 
@@ -550,7 +550,7 @@ export default function DatabaseExportPage() {
     <div className="animate-fade-up space-y-6">
       <PageHeader
         title="Database Export"
-        subtitle="Read-only Firestore backup utility — export every collection separately as UTF-8 CSV files for migration."
+        subtitle="Read-only database backup utility — export every collection separately as UTF-8 CSV files for migration."
         breadcrumbs={['Admin', 'Store', 'Database Export']}
         actions={
           <>
@@ -598,7 +598,7 @@ export default function DatabaseExportPage() {
           value={scanning ? '…' : stats.total}
           subtitle={
             scanning
-              ? 'Checking Firestore…'
+              ? 'Checking Supabase…'
               : `${stats.topLevel} top-level · ${stats.subcollections} subcollection${stats.subcollections === 1 ? '' : 's'}`
           }
           icon={Layers}
@@ -657,7 +657,7 @@ export default function DatabaseExportPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-ink">
                   {discoveryMode === 'admin-sdk'
-                    ? 'Trusted Backend Admin SDK Mode'
+                    ? 'Authenticated database export'
                     : discoveryMode === 'client-sdk'
                       ? 'Authenticated Client SDK Mode'
                       : 'Detecting Enumeration Mode…'}
@@ -668,8 +668,8 @@ export default function DatabaseExportPage() {
               </div>
               <p className="mt-1 text-xs leading-relaxed text-muted">
                 {discoveryMode === 'admin-sdk'
-                  ? 'Full dynamic root collection and recursive nested subcollection discovery is active via the authenticated server Admin SDK endpoint.'
-                  : 'Probing all 24 collections declared in firestore.rules using your authenticated admin session without weakening security rules. Because the browser Firestore SDK cannot list unlisted root/subcollection names, configure FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY on the server API for automatic enumeration of unlisted or nested subcollections.'}
+                  ? 'Collection counts come from the Supabase database through the authenticated server endpoint.'
+                  : 'Waiting for the database inventory.'}
               </p>
               {discoveryMode === 'client-sdk' && backendMessage && (
                 <p className="mt-1 text-[11px] text-amber-700">
@@ -679,7 +679,7 @@ export default function DatabaseExportPage() {
             </div>
           </div>
 
-          {discoveryMode === 'client-sdk' && (
+          {discoveryMode && (
             <label className="flex shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-line bg-surface/60 px-3 py-2 text-xs font-semibold text-ink-soft">
               <input
                 type="checkbox"
@@ -890,7 +890,7 @@ export default function DatabaseExportPage() {
           <div className="flex flex-col items-center justify-center gap-3 py-12 text-center">
             <Loader2 className="h-7 w-7 animate-spin text-brand-500" />
             <p className="text-sm font-medium text-muted">
-              Detecting Firestore collections and document counts…
+              Detecting database collections and document counts…
             </p>
           </div>
         ) : collections.length === 0 ? (
