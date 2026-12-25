@@ -47,3 +47,5 @@ functions/.env
 eslint-out.txt
 .vercel
 .env*
+
+migration/
