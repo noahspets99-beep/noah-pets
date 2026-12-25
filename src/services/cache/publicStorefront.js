@@ -190,6 +190,7 @@ export async function loadPublicStorefront({ force = false } = {}) {
     const decision = cacheDecision(entry)
     if (decision === 'hit') {
       devLog('storefront HIT')
+      watchCatalogFreshness(entry.data)
       return { data: entry.data, cache: 'hit' }
     }
     if (decision === 'expired') {
@@ -220,14 +221,80 @@ export async function loadPublicStorefront({ force = false } = {}) {
   }
 }
 
-/** Coupons are read live so a code created in admin is usable on the next apply. */
+let couponInflight = null
+
+/** Coupons are read live when a code is applied, not on every page view. */
 export async function loadPublicCoupons() {
   if (!isFirebaseConfigured) return []
-  const coupons = await listCollection('coupons')
-  if (coupons.mode !== 'firestore') {
-    throw new Error(coupons.error || 'Coupons are unavailable')
+  if (!couponInflight) {
+    couponInflight = listCollection('coupons')
+      .then((coupons) => {
+        if (coupons.mode !== 'firestore') {
+          throw new Error(coupons.error || 'Coupons are unavailable')
+        }
+        return coupons.data || []
+      })
+      .finally(() => {
+        couponInflight = null
+      })
   }
-  return coupons.data || []
+  return couponInflight
+}
+
+function updatedStamp(value) {
+  if (!value) return 0
+  if (typeof value === 'string') {
+    const time = Date.parse(value)
+    return Number.isFinite(time) ? time : 0
+  }
+  if (typeof value?.toMillis === 'function') {
+    try {
+      return value.toMillis()
+    } catch {
+      return 0
+    }
+  }
+  if (typeof value?.seconds === 'number') return value.seconds * 1000
+  return 0
+}
+
+let freshnessStarted = false
+
+/** One newest-product read. A newer admin edit refreshes the 24-hour catalog. */
+function watchCatalogFreshness(data) {
+  if (freshnessStarted || !data || typeof window === 'undefined') return
+  freshnessStarted = true
+  const local = (data.products || []).reduce(
+    (max, product) => Math.max(max, updatedStamp(product.updatedAt)),
+    0,
+  )
+  listCollection('products', [
+    fsQuery.orderBy('updatedAt', 'desc'),
+    fsQuery.limit(1),
+  ])
+    .then((res) => {
+      if (res.mode !== 'firestore') return
+      const remote = updatedStamp(res.data?.[0]?.updatedAt)
+      if (remote > local) {
+        window.dispatchEvent(new Event('noah:catalog-invalidate'))
+      }
+    })
+    .catch((err) => {
+      devLog('catalog freshness check skipped', err?.message || err)
+    })
+}
+
+/** Update one cached product list without reading the whole catalog again. */
+export async function patchCachedStorefrontProducts(mutator) {
+  const entry = memoryEntry || (await readEntry())
+  if (!entry?.data || !Array.isArray(entry.data.products)) return
+  const products = mutator(entry.data.products)
+  const data = { ...entry.data, products }
+  memoryEntry = {
+    ...entry,
+    data,
+  }
+  await writeEntry(data)
 }
 
 export async function invalidatePublicStorefrontCache() {

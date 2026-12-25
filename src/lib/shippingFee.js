@@ -61,5 +61,6 @@ export function shippingFeeForOrder(eligibleSubtotal, settings, fallback, items)
   }
 
   if (!hasWeighted) return fee
-  return Math.round(hasUnweighted ? weighted + fee : weighted)
+  const totalFee = hasUnweighted ? weighted + fee : weighted
+  return Math.round(totalFee * 100) / 100
 }

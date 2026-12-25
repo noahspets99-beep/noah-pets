@@ -432,10 +432,41 @@ function applyOrderTimeline(order, status) {
   })
 }
 
+async function publishCatalogChanges(changes) {
+  const incoming = (Array.isArray(changes) ? changes : []).filter((change) => change?.id)
+  if (!incoming.length || !isFirebaseConfigured) return
+  try {
+    const current = await getDocument('storeSettings', 'default')
+    const prev = Array.isArray(current.data?.catalogChanges)
+      ? current.data.catalogChanges
+      : []
+    const at = new Date().toISOString()
+    const nextChanges = incoming.map((change) => ({
+      id: String(change.id),
+      action: change.action === 'delete' ? 'delete' : 'upsert',
+      at,
+    }))
+    const ids = new Set(nextChanges.map((change) => change.id))
+    await upsertDocument('storeSettings', 'default', {
+      catalogRevision: Date.now(),
+      catalogUpdatedAt: at,
+      catalogChanges: [...prev.filter((change) => !ids.has(String(change.id))), ...nextChanges].slice(-20),
+    })
+  } catch (err) {
+    console.warn('[catalog] change signal', err?.message || err)
+  }
+}
+
 const notifiedOrderIds = new Set()
+let sawInitialOrders = false
 
 async function ensureOrderNotifications(orders) {
   if (!isFirebaseConfigured || !Array.isArray(orders)) return
+  if (!sawInitialOrders) {
+    sawInitialOrders = true
+    for (const order of orders) notifiedOrderIds.add(String(order.id))
+    return
+  }
   const pending = orders.filter(
     (o) => o.status === 'Pending' && !notifiedOrderIds.has(String(o.id)),
   )
@@ -444,8 +475,6 @@ async function ensureOrderNotifications(orders) {
       const id = `order-${order.id}`
       notifiedOrderIds.add(String(order.id))
       try {
-        const existing = await getDocument('adminNotifications', id)
-        if (existing.mode === 'firestore' && existing.data) return
         const total = Number(order.total) || 0
         const name = order.customer?.name || 'Customer'
         await upsertDocument(
@@ -933,6 +962,7 @@ export function AdminStoreProvider({ children }) {
       }
       await upsertDocument('products', product.id, stripUndefined(product))
       setProducts((prev) => [product, ...prev])
+      await publishCatalogChanges([{ id: product.id, action: 'upsert' }])
       invalidateCatalogCache()
       pushToast('Product saved — visible on storefront')
       return product
@@ -967,6 +997,7 @@ export function AdminStoreProvider({ children }) {
       setProducts((prev) =>
         prev.map((p) => (p.id === id ? { ...p, ...patch } : p)),
       )
+      await publishCatalogChanges([{ id, action: 'upsert' }])
       invalidateCatalogCache()
       pushToast('Product updated — storefront refreshed')
     },
@@ -978,6 +1009,7 @@ export function AdminStoreProvider({ children }) {
       try {
         await removeDocument('products', id)
         setProducts((prev) => prev.filter((p) => p.id !== id))
+        await publishCatalogChanges([{ id, action: 'delete' }])
         invalidateCatalogCache()
         pushToast('Product deleted')
       } catch (err) {
@@ -998,6 +1030,7 @@ export function AdminStoreProvider({ children }) {
       setProducts((prev) =>
         prev.map((p) => (ids.includes(p.id) ? { ...p, ...next } : p)),
       )
+      await publishCatalogChanges(ids.map((id) => ({ id, action: 'upsert' })))
       invalidateCatalogCache()
       pushToast('Products updated')
     },
@@ -1009,6 +1042,7 @@ export function AdminStoreProvider({ children }) {
       try {
         await Promise.all(ids.map((id) => removeDocument('products', id)))
         setProducts((prev) => prev.filter((p) => !ids.includes(p.id)))
+        await publishCatalogChanges(ids.map((id) => ({ id, action: 'delete' })))
         invalidateCatalogCache()
         pushToast(
           `${ids.length} product${ids.length === 1 ? '' : 's'} deleted`,
@@ -1039,6 +1073,7 @@ export function AdminStoreProvider({ children }) {
       }
       await upsertDocument('products', copy.id, stripUndefined(copy))
       setProducts((prev) => [copy, ...prev])
+      await publishCatalogChanges([{ id: copy.id, action: 'upsert' }])
       invalidateCatalogCache()
       pushToast('Product duplicated as Draft')
     },
@@ -1058,6 +1093,7 @@ export function AdminStoreProvider({ children }) {
       setProducts((prev) =>
         prev.map((p) => (p.id === productId ? { ...p, ...patch } : p)),
       )
+      await publishCatalogChanges([{ id: productId, action: 'upsert' }])
       invalidateCatalogCache()
     },
     [products],

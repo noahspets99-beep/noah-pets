@@ -63,6 +63,7 @@ export default function CheckoutPage() {
     removeCoupon,
     placeOrder,
     adoptServerOrder,
+    refreshQuotedCart,
     showToast,
   } = useShop()
   const { user, authReady, isAuthenticated } = useAuth()
@@ -70,6 +71,14 @@ export default function CheckoutPage() {
   const [couponCode, setCouponCode] = useState('')
   const [paying, setPaying] = useState(false)
   const submittingRef = useRef(false)
+  const quotedRef = useRef(false)
+
+  useEffect(() => {
+    if (quotedRef.current) return undefined
+    quotedRef.current = true
+    refreshQuotedCart?.()
+    return undefined
+  }, [refreshQuotedCart])
   const provider = getActivePaymentProviderName()
   const manualCheckout = isManualWhatsAppCheckout()
 
@@ -185,7 +194,17 @@ export default function CheckoutPage() {
     void payWithProvider()
   }
 
-  const placeWhatsAppOrder = () => {
+  const placeWhatsAppOrder = async () => {
+    if (submittingRef.current) return
+    submittingRef.current = true
+    setPaying(true)
+    const quote = await refreshQuotedCart()
+    if (quote?.blocked) {
+      showToast('An item in your cart is no longer available in that quantity', 'error')
+      submittingRef.current = false
+      setPaying(false)
+      return
+    }
     const now = new Date()
     const stamp = [
       now.getFullYear(),
@@ -197,22 +216,26 @@ export default function CheckoutPage() {
       id: `WA-${stamp}-${serial}`,
       customer: { ...form },
       shippingAddress: { ...form },
-      items: cart.map((item) => ({
+      items: (quote?.items || cart).map((item) => ({
         name: item.name,
         variantLabel: item.variantLabel || '',
         quantity: Number(item.quantity) || 1,
         price: Number(item.price) || 0,
         lineTotal: (Number(item.price) || 0) * (Number(item.quantity) || 1),
       })),
-      subtotal: cartSubtotal,
-      discount: couponDiscount,
-      shipping,
-      tax,
-      total: cartTotal,
+      subtotal: quote?.subtotal ?? cartSubtotal,
+      discount: quote?.discount ?? couponDiscount,
+      shipping: quote?.shipping ?? shipping,
+      tax: quote?.tax ?? tax,
+      total: quote?.total ?? cartTotal,
       paymentMethod: 'manual_whatsapp',
     }
     openOrderWhatsApp(order)
     showToast('WhatsApp opened — review the message and press Send')
+    window.setTimeout(() => {
+      submittingRef.current = false
+      setPaying(false)
+    }, 1500)
   }
 
   const payWithProvider = async () => {
@@ -220,6 +243,11 @@ export default function CheckoutPage() {
     submittingRef.current = true
     setPaying(true)
     try {
+      const quote = await refreshQuotedCart()
+      if (quote?.blocked) {
+        showToast('An item in your cart is no longer available in that quantity', 'error')
+        return
+      }
       if (provider === 'razorpay') {
         await payWithRazorpay()
       } else {

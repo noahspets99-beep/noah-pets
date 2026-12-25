@@ -51,4 +51,30 @@ assert.equal(
 )
 assert.equal(shippingFeeForOrder(200, rate, null, line(2, 2)), 200)
 
+const perKg = { freeShippingMinOrder: 0, standardShippingFee: 80 }
+assert.equal(shippingFeeForOrder(100, perKg, null, line(0.5)), 40)
+assert.equal(shippingFeeForOrder(100, perKg, null, line('0.5')), 40)
+assert.equal(shippingFeeForOrder(100, perKg, null, line(1)), 80)
+assert.equal(shippingFeeForOrder(100, perKg, null, line(1.5)), 120)
+assert.equal(shippingFeeForOrder(100, perKg, null, line(2)), 160)
+assert.equal(shippingFeeForOrder(100, perKg, null, line(2.5)), 200)
+assert.equal(shippingFeeForOrder(100, perKg, null, line(0.25)), 20)
+assert.equal(shippingFeeForOrder(100, perKg, null, line(0.75)), 60)
+assert.equal(shippingFeeForOrder(100, perKg, null, line('')), 80)
+assert.equal(
+  shippingFeeForOrder(100, perKg, null, [
+    { shippingWeight: 0.5, quantity: 1 },
+    { shippingWeight: 1.5, quantity: 1 },
+  ]),
+  160,
+)
+assert.equal(
+  shippingFeeForOrder(100, perKg, null, [
+    { shippingWeight: 0.5, quantity: 1 },
+    { shippingWeight: '', quantity: 1 },
+  ]),
+  120,
+)
+assert.equal(shippingFeeForOrder(999, { freeShippingMinOrder: 999, standardShippingFee: 80 }, null, line(0.5)), 0)
+
 console.log('shipping fee ok')

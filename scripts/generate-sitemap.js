@@ -9,10 +9,24 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const root = join(__dirname, '..')
-const siteUrl = (process.env.VITE_SITE_URL || 'https://noahspets.com').replace(
+const configured = String(process.env.VITE_SITE_URL || 'https://noahspets.in').replace(
   /\/$/,
   '',
 )
+let siteUrl = 'https://noahspets.in'
+try {
+  const host = new URL(configured).hostname.toLowerCase()
+  if (
+    host !== 'google.com' &&
+    !host.endsWith('.google.com') &&
+    host !== 'noahspets.com' &&
+    !host.endsWith('.noahspets.com')
+  ) {
+    siteUrl = new URL(configured).origin
+  }
+} catch {
+  siteUrl = 'https://noahspets.in'
+}
 
 const { catalogProducts, catalogCategories } = await import(
   pathToFileURL(join(root, 'src/data/catalog.js')).href

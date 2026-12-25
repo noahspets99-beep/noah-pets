@@ -307,7 +307,12 @@ export default function ProductForm({
       images: images.length ? images : [],
       status,
       active: status === 'Active' || status === 'Out of Stock',
-      shippingWeight: String(form.shippingWeight || ''),
+      shippingWeight: (() => {
+        const text = String(form.shippingWeight ?? '').trim()
+        if (!text) return ''
+        const weight = Number(text)
+        return Number.isFinite(weight) && weight >= 0 ? weight : text
+      })(),
       variants,
     }
   }
@@ -662,10 +667,11 @@ export default function ProductForm({
           <Field label="Shipping Weight (kg)" htmlFor="pf-ship-w">
             <input
               id="pf-ship-w"
+              inputMode="decimal"
               value={form.shippingWeight}
               onChange={(e) => set('shippingWeight', e.target.value)}
               className={inputClass}
-              placeholder="10.5"
+              placeholder="0.5"
             />
           </Field>
           <Field label="Dimensions (L×W×H cm)" htmlFor="pf-dim">

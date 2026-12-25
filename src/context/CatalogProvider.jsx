@@ -1,10 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import { isFirebaseConfigured } from '../services/firestore/repository'
+import { getDocument, isFirebaseConfigured, subscribeDocument } from '../services/firestore/repository'
 import {
   friendlyStoreError,
   invalidatePublicStorefrontCache,
-  loadPublicCoupons,
   loadPublicStorefront,
+  patchCachedStorefrontProducts,
 } from '../services/cache/publicStorefront'
 import {
   FALLBACK_CATALOG_PRODUCTS,
@@ -116,18 +116,8 @@ export function CatalogProvider({ children }) {
       if (!isFirebaseConfigured) return
       try {
         const result = await loadPublicStorefront({ force })
-        let liveCoupons = null
-        try {
-          liveCoupons = await loadPublicCoupons()
-        } catch (couponErr) {
-          console.warn(
-            'Coupon refresh failed',
-            couponErr?.code || couponErr?.message || couponErr,
-          )
-        }
         if (result?.data) {
           applyRaw(result.data, { stale: result.cache === 'stale' })
-          if (Array.isArray(liveCoupons)) setCoupons(liveCoupons)
           setError(result.error ? 'Data may be temporarily outdated.' : null)
         }
       } catch (err) {
@@ -168,6 +158,80 @@ export function CatalogProvider({ children }) {
       window.removeEventListener('noah:catalog-invalidate', onInvalidate)
       window.removeEventListener('noah:storefront-updated', onUpdated)
       window.removeEventListener('noah:storefront-refresh-failed', onRefreshFailed)
+    }
+  }, [load])
+
+  useEffect(() => {
+    if (!isFirebaseConfigured) return undefined
+    let cancelled = false
+    let skipInitial = true
+    let fallbackUsed = false
+    const seen = new Set()
+
+    const removeProduct = (id) => {
+      setProducts((prev) => prev.filter((product) => product.id !== id))
+      patchCachedStorefrontProducts((products) =>
+        products.filter((product) => product.id !== id),
+      ).catch(() => {})
+    }
+
+    const applyChange = async (change) => {
+      const id = String(change?.id || '')
+      if (!id || cancelled) return
+      if (change.action === 'delete') {
+        removeProduct(id)
+        return
+      }
+      const snap = await getDocument('products', id).catch(() => null)
+      if (cancelled) return
+      const raw = snap?.mode === 'firestore' ? snap.data : null
+      if (!raw) {
+        removeProduct(id)
+        return
+      }
+      const mapped = adminProductToStorefront({ ...raw, id })
+      if (!isStorefrontVisible(mapped)) {
+        removeProduct(id)
+        return
+      }
+      setProducts((prev) => [mapped, ...prev.filter((product) => product.id !== id)])
+      patchCachedStorefrontProducts((products) => [
+        { ...raw, id },
+        ...products.filter((product) => product.id !== id),
+      ]).catch(() => {})
+    }
+
+    const unsub = subscribeDocument('storeSettings', 'default', {
+      onData: (doc) => {
+        if (cancelled) return
+        const changes = Array.isArray(doc?.catalogChanges) ? doc.catalogChanges : []
+        if (skipInitial) {
+          skipInitial = false
+          changes.forEach((change) => seen.add(`${change.id}:${change.at}`))
+          return
+        }
+        const fresh = changes.filter((change) => {
+          const key = `${change.id}:${change.at}`
+          if (seen.has(key)) return false
+          seen.add(key)
+          return true
+        })
+        fresh.forEach((change) => {
+          applyChange(change).catch((err) => {
+            console.warn('[catalog] product sync', err?.message || err)
+          })
+        })
+      },
+      onError: () => {
+        if (cancelled || fallbackUsed) return
+        fallbackUsed = true
+        load({ force: true }).catch(() => {})
+      },
+    })
+
+    return () => {
+      cancelled = true
+      unsub()
     }
   }, [load])
 

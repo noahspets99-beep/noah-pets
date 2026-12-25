@@ -1,7 +1,7 @@
 import { STORE } from '../config/store'
 import { isProductInStock, productStock } from '../services/catalogMapper'
 
-const siteUrl = String(STORE.siteUrl || 'https://noahspets.com').replace(/\/$/, '')
+const siteUrl = String(STORE.siteUrl || 'https://noahspets.in').replace(/\/$/, '')
 
 export function organizationSchema() {
   return {
@@ -9,7 +9,7 @@ export function organizationSchema() {
     '@type': 'Organization',
     name: STORE.name,
     url: siteUrl,
-    logo: `${siteUrl}/image.jpeg`,
+    logo: `${siteUrl}/logo.jpeg`,
     email: STORE.email,
     telephone: STORE.phone,
     address: {
@@ -132,7 +132,7 @@ export function localBusinessSchema() {
     '@context': 'https://schema.org',
     '@type': 'PetStore',
     name: STORE.name,
-    image: `${siteUrl}/image.jpeg`,
+    image: `${siteUrl}/logo.jpeg`,
     telephone: STORE.phone,
     email: STORE.email,
     url: siteUrl,
@@ -145,7 +145,6 @@ export function localBusinessSchema() {
       addressCountry: 'IN',
     },
     description: STORE.shortDescription,
-    hasMap: STORE.mapsUrl,
     areaServed: {
       '@type': 'Country',
       name: 'India',

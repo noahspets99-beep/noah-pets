@@ -11,4 +11,4 @@ Disallow: /account
 Disallow: /orders
 Disallow: /wishlist
 
-Sitemap: https://noahspets.com/sitemap.xml
+Sitemap: https://noahspets.in/sitemap.xml

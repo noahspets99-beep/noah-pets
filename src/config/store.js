@@ -1,3 +1,5 @@
+import { siteOrigin } from '../lib/slug.js'
+
 export const STORE = {
   name: "Noah's Pets",
   tagline: 'Premium Pet Care',
@@ -23,11 +25,7 @@ export const STORE = {
   currencySymbol: '₹',
   locale: 'en-IN',
   defaultState: 'Tamil Nadu',
-  siteUrl:
-    (typeof import.meta !== 'undefined' &&
-      import.meta.env &&
-      import.meta.env.VITE_SITE_URL) ||
-    'https://noahspets.com',
+  siteUrl: siteOrigin(),
   social: {
     instagram: 'https://www.instagram.com/noahspets.in?stkn=bXhpOGtqNHMwcWdh&utm_source=qr',
     facebook: 'https://facebook.com/noahspets99',
@@ -126,12 +124,12 @@ export const ORDER_STATUSES = [
 
 export const DEFAULT_SEO = {
   titleTemplate: "%s | Noah's Pets",
-  defaultTitle: "Pet Food & Supplies Online in India | Noah's Pets",
+  defaultTitle: 'Noah Pets',
   defaultDescription:
-    "Buy dog food, cat food, toys, litter and pet accessories online. We deliver across India from Noah's Pets in Chennai.",
+    "Noah Pets is a pet store for dog food, cat food, bird supplies, toys, litter and accessories, delivered across India from Chennai.",
   keywords:
     'pet shop India, pet food online India, dog food online, cat food online, pet store Chennai, Noah Pets',
-  ogImage: '/image.jpeg',
+  ogImage: '/logo.jpeg',
 }
 
 export const TN_DISTRICTS = [

@@ -1,17 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ShopContext } from './shop-context'
 import { shippingSettings as seedShippingSettings } from '../data/shippingTax'
 import { shippingFeeForOrder } from '../lib/shippingFee'
 import { evaluateCoupon } from '../lib/couponDiscount'
 import { loadPublicCoupons } from '../services/cache/publicStorefront'
 import { decreaseStockForCartItems } from '../services/inventoryService'
-import { isProductInStock, productStock, firstAvailableVariant } from '../services/catalogMapper'
+import { adminProductToStorefront, isProductInStock, productStock, firstAvailableVariant } from '../services/catalogMapper'
 import { sellingPrice } from '../lib/sellableStock'
 import { useCatalog } from './CatalogProvider'
 import { useStoreContent } from './StoreContentProvider'
 import { useAuth } from './useAuth'
 import {
   listCollection,
+  getDocument,
   fsQuery,
   isFirebaseConfigured,
   patchDocument,
@@ -51,6 +52,8 @@ export function ShopProvider({ children }) {
     useStoreContent()
   const { user, isAuthenticated } = useAuth()
   const [cart, setCart] = useState(() => loadJson(CART_KEY, []))
+  const cartRef = useRef(cart)
+  cartRef.current = cart
   const [wishlist, setWishlist] = useState(() => loadJson(WISHLIST_KEY, []))
   const [orders, setOrders] = useState(() => loadJson(ORDERS_KEY, []))
   const [appliedCoupon, setAppliedCoupon] = useState(() =>
@@ -77,7 +80,10 @@ export function ShopProvider({ children }) {
       let changed = false
       const next = prev.map((item) => {
         const product = catalogProducts.find((p) => p.id === item.id)
-        if (!product) return item
+        if (!product) {
+          changed = true
+          return null
+        }
         const variant = item.variantId
           ? (product.variants || []).find((v) => v.id === item.variantId)
           : null
@@ -86,11 +92,13 @@ export function ShopProvider({ children }) {
           variant?.mrp ?? product.originalPrice ?? product.mrp,
         )
         const maxStock = productStock(product, variant)
+        const shippingWeight = product.shippingWeight ?? item.shippingWeight
         if (
           price !== item.price ||
           (Number.isFinite(originalPrice) &&
             originalPrice !== item.originalPrice) ||
-          maxStock !== item.maxStock
+          maxStock !== item.maxStock ||
+          shippingWeight !== item.shippingWeight
         ) {
           changed = true
           return {
@@ -100,11 +108,12 @@ export function ShopProvider({ children }) {
               ? originalPrice
               : item.originalPrice,
             maxStock,
+            shippingWeight,
           }
         }
         return item
       })
-      return changed ? next : prev
+      return changed ? next.filter(Boolean) : prev
     })
   }, [catalogProducts])
 
@@ -159,11 +168,9 @@ export function ShopProvider({ children }) {
     syncOrders()
     const onFocus = () => syncOrders()
     window.addEventListener('focus', onFocus)
-    const interval = setInterval(syncOrders, 60_000)
     return () => {
       cancelled = true
       window.removeEventListener('focus', onFocus)
-      clearInterval(interval)
     }
   }, [isAuthenticated, user?.uid])
 
@@ -415,6 +422,79 @@ export function ShopProvider({ children }) {
     [appliedCoupon, cartSubtotal, couponLines, liveCoupons, showToast],
   )
 
+  const pricingRef = useRef({})
+  pricingRef.current = { liveShipping, taxRatePercent, appliedCoupon }
+
+  const refreshQuotedCart = useCallback(async () => {
+    const prev = cartRef.current
+    if (!isFirebaseConfigured || !prev.length) return null
+    const ids = [...new Set(prev.map((item) => item.id).filter(Boolean))]
+    const snaps = await Promise.all(
+      ids.map((id) => getDocument('products', id).catch(() => null)),
+    )
+    const byId = new Map()
+    const missing = new Set()
+    snaps.forEach((snap, index) => {
+      if (snap?.mode !== 'firestore') return
+      if (!snap.data) {
+        missing.add(ids[index])
+        return
+      }
+      byId.set(
+        ids[index],
+        adminProductToStorefront({ id: ids[index], ...snap.data }),
+      )
+    })
+    const next = prev
+      .filter((item) => !missing.has(item.id))
+      .map((item) => {
+        const product = byId.get(item.id)
+        if (!product) return item
+        const variant = item.variantId
+          ? (product.variants || []).find((v) => v.id === item.variantId)
+          : null
+        return {
+          ...item,
+          price: sellingPrice(product, variant),
+          maxStock: productStock(product, variant),
+          shippingWeight: product.shippingWeight ?? item.shippingWeight,
+          categoryId: product.categoryId || '',
+          categorySlug: product.categorySlug || '',
+          category: product.category || '',
+        }
+      })
+    const blocked =
+      missing.size > 0 ||
+      next.some((item) => item.maxStock != null && item.quantity > item.maxStock)
+    cartRef.current = next
+    setCart(next)
+    const subtotal = next.reduce((sum, item) => sum + item.price * item.quantity, 0)
+    const lines = next.map((item) => ({
+      id: item.id,
+      quantity: item.quantity,
+      lineTotal: item.price * item.quantity,
+      shippingWeight: item.shippingWeight,
+      categoryId: item.categoryId,
+      categorySlug: item.categorySlug,
+      category: item.category,
+    }))
+    const { appliedCoupon: coupon, liveShipping: shippingSettings, taxRatePercent: rate } =
+      pricingRef.current
+    const discountResult = coupon
+      ? evaluateCoupon(coupon, lines, subtotal)
+      : { ok: false, discount: 0 }
+    const discount = discountResult.ok ? discountResult.discount : 0
+    const shipping = shippingFeeForOrder(
+      Math.max(0, subtotal - discount),
+      shippingSettings,
+      seedShippingSettings,
+      lines,
+    )
+    const tax = calcTax(Math.max(0, subtotal - discount), rate)
+    const total = Math.max(0, subtotal - discount + shipping + tax)
+    return { items: next, subtotal, discount, shipping, tax, total, blocked }
+  }, [])
+
   const removeCoupon = useCallback(() => {
     setAppliedCoupon(null)
     showToast('Coupon removed', 'info')
@@ -566,6 +646,7 @@ export function ShopProvider({ children }) {
       getCartQuantity,
       applyCoupon,
       removeCoupon,
+      refreshQuotedCart,
       placeOrder,
       adoptServerOrder,
       cancelOrder,
@@ -597,6 +678,7 @@ export function ShopProvider({ children }) {
       getCartQuantity,
       applyCoupon,
       removeCoupon,
+      refreshQuotedCart,
       placeOrder,
       adoptServerOrder,
       cancelOrder,
