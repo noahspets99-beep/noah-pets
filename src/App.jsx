@@ -42,6 +42,7 @@ const CategoriesPage = lazy(() => import('./pages/admin/CategoriesPage'))
 const CouponsPage = lazy(() => import('./pages/admin/CouponsPage'))
 const CustomersPage = lazy(() => import('./pages/admin/CustomersPage'))
 const DashboardPage = lazy(() => import('./pages/admin/DashboardPage'))
+const DatabaseExportPage = lazy(() => import('./pages/admin/DatabaseExportPage'))
 const HomepagePage = lazy(() => import('./pages/admin/HomepagePage'))
 const InventoryPage = lazy(() => import('./pages/admin/InventoryPage'))
 const AdminOrderDetailPage = lazy(() => import('./pages/admin/OrderDetailPage'))
@@ -112,6 +113,7 @@ function App() {
               <Route path="seo" element={<SeoPage />} />
               <Route path="shipping" element={<AdminShippingPage />} />
               <Route path="settings" element={<SettingsPage />} />
+              <Route path="database-export" element={<DatabaseExportPage />} />
               <Route path="*" element={<Navigate to="dashboard" replace />} />
             </Route>
 

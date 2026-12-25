@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Save, Settings, Shield } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { Database, Save, Settings, Shield } from 'lucide-react'
 import PageHeader from '../../admin/components/PageHeader'
 import { useAdminStore } from '../../context/AdminStore'
 
@@ -258,6 +259,35 @@ export default function SettingsPage() {
               checked={form.enableWishlist}
               onChange={(v) => update('enableWishlist', v)}
             />
+          </div>
+        </SectionCard>
+
+        <SectionCard
+          title="Database Export"
+          description="Download a read-only CSV backup of every Firestore collection for archiving or database migration."
+        >
+          <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface/60 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-600">
+                <Database className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-ink">
+                  Firebase Firestore CSV Backup
+                </p>
+                <p className="mt-1 text-sm text-muted">
+                  Export every accessible collection and nested subcollection as
+                  separate UTF-8 CSV files packaged in a single ZIP archive.
+                </p>
+              </div>
+            </div>
+            <Link
+              to="/admin/database-export"
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-brand-200 bg-white px-4 py-2 text-sm font-semibold text-brand-700 transition hover:bg-brand-50"
+            >
+              <Database className="h-4 w-4" />
+              Open Database Export
+            </Link>
           </div>
         </SectionCard>
 

@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CreditCard,
+  Database,
   Image,
   Layout,
   LayoutDashboard,
@@ -78,6 +79,7 @@ const navGroups = [
     items: [
       { to: '/admin/shipping', label: 'Shipping', icon: Truck },
       { to: '/admin/settings', label: 'Settings', icon: Settings },
+      { to: '/admin/database-export', label: 'Database Export', icon: Database },
     ],
   },
 ]

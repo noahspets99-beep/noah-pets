@@ -1,0 +1,4 @@
+﻿document_id,active,applicability,categoryIds,categoryNames,categorySlugs,code,endDate,id,maxDiscount,minOrder,productIds,startDate,status,type,updatedAt,usageLimit,used,value
+cpmtwl5oo386s3,false,,,,,LOV10,2026-09-18,cpmtwl5oo386s3,100,1000,,2026-09-11,Expired,Percentage,2026-09-23T01:40:25.372Z,10,0,10
+cpmupr5p02veq0,false,,,,,MAD12,2026-10-22,cpmupr5p02veq0,250,500,,2026-10-01,Expired,Percentage,2026-10-02T07:54:37.443Z,5,0,80
+cpmuw6iv4uoq7n,false,all,[],[],[],MAD,2026-10-08,cpmuw6iv4uoq7n,800,500,[],2026-10-05,Expired,Percentage,2026-10-13T10:27:29.726Z,5,0,20

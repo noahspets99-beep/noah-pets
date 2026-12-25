@@ -27,6 +27,7 @@ import {
   verifyWebhookSignature,
 } from './razorpayClient.js'
 import { requireAdmin } from './adminAuth.js'
+import { registerFirestoreExportRoutes } from './firestoreExport.js'
 import { publicError, rupeesToPaise, razorpayReceiptForOrder } from './util.js'
 
 function corsOriginAllowlist() {
@@ -250,6 +251,8 @@ export function createApp() {
       return sendError(res, err)
     }
   })
+
+  registerFirestoreExportRoutes(app)
 
   app.post('/api/orders/pending', async (req, res) => {
     try {
